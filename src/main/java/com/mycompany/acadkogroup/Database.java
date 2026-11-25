@@ -291,8 +291,225 @@ public class Database {
 
     return -1;
 }
+    
+    // ======================= STUDENT REPRESENTATIVE FINDER =======================
 
+    public void viewStudentRepresentatives() {
 
+    String sql = """
+        SELECT
+            u.user_Id,
+            u.name,
+            u.email,
+            s.student_id,
+            b.block_name
+        FROM users u
+        INNER JOIN students s
+            ON u.user_Id = s.user_id
+        INNER JOIN blocks b
+            ON s.block_id = b.block_id
+        WHERE u.role = 'student representative'
+        ORDER BY b.block_name, u.name
+        """;
+
+    try (
+        Connection conn = getConnection();
+        PreparedStatement stmt = conn.prepareStatement(sql);
+        ResultSet rs = stmt.executeQuery()
+    ) {
+
+        boolean any = false;
+
+        System.out.println("\n  STUDENT REPRESENTATIVES");
+        System.out.println("  =========================================");
+
+        while (rs.next()) {
+
+            any = true;
+
+            System.out.println(
+                "\n  User ID: " + rs.getInt("user_Id")
+                + "\n  Name: " + rs.getString("name")
+                + "\n  Block: " + rs.getString("block_name")
+                + "\n  Student ID: " + rs.getString("student_id")
+                + "\n  Email: " + rs.getString("email")
+            );
+
+            System.out.println("  -----------------------------------------");
+        }
+
+        if (!any) {
+            System.out.println("  No registered Student Representatives found.");
+        }
+
+    } catch (SQLException e) {
+
+        System.out.println("Database error while loading representatives.");
+        System.out.println(e.getMessage());
+    }
+}
+
+    public boolean isStudentRepresentative(int userId) {
+
+    String sql = """
+        SELECT user_Id
+        FROM users
+        WHERE user_Id = ?
+          AND role = 'student representative'
+        """;
+
+    try (
+        Connection conn = getConnection();
+        PreparedStatement stmt = conn.prepareStatement(sql)
+    ) {
+
+        stmt.setInt(1, userId);
+
+        try (ResultSet rs = stmt.executeQuery()) {
+            return rs.next();
+        }
+
+    } catch (SQLException e) {
+
+        System.out.println("Database error while validating representative.");
+        System.out.println(e.getMessage());
+    }
+
+    return false;
+}
+    
+    // ======================= MESSAGE CONVERSATIONS =======================
+
+    public void viewConversation(int currentUserId, int otherUserId) {
+
+    String sql = """
+        SELECT
+            m.sender_id,
+            u.name AS sender_name,
+            m.message,
+            m.sent_at
+        FROM messages m
+        INNER JOIN users u
+            ON m.sender_id = u.user_Id
+        WHERE
+            (m.sender_id = ? AND m.receiver_id = ?)
+            OR
+            (m.sender_id = ? AND m.receiver_id = ?)
+        ORDER BY m.sent_at ASC, m.message_id ASC
+        """;
+
+    try (
+        Connection conn = getConnection();
+        PreparedStatement stmt = conn.prepareStatement(sql)
+    ) {
+
+        stmt.setInt(1, currentUserId);
+        stmt.setInt(2, otherUserId);
+        stmt.setInt(3, otherUserId);
+        stmt.setInt(4, currentUserId);
+
+        try (ResultSet rs = stmt.executeQuery()) {
+
+            boolean any = false;
+
+            System.out.println("\n  CONVERSATION HISTORY");
+            System.out.println("  =========================================");
+
+            while (rs.next()) {
+
+                any = true;
+
+                String sender = rs.getInt("sender_id") == currentUserId
+                    ? "You"
+                    : rs.getString("sender_name");
+
+                System.out.println(
+                    "\n  " + sender
+                    + "\n  " + rs.getString("message")
+                    + "\n  " + rs.getTimestamp("sent_at")
+                );
+
+                System.out.println("  -----------------------------------------");
+            }
+
+            if (!any) {
+                System.out.println("  No previous messages.");
+            }
+        }
+
+    } catch (SQLException e) {
+
+        System.out.println("Database error while loading conversation.");
+        System.out.println(e.getMessage());
+    }
+}
+
+    
+    public void viewInbox(int userId) {
+
+    String sql = """
+        SELECT
+            m.message_id,
+            m.sender_id,
+            sender.name AS sender_name,
+            receiver.name AS receiver_name,
+            m.message,
+            m.sent_at
+        FROM messages m
+        INNER JOIN users sender
+            ON m.sender_id = sender.user_Id
+        INNER JOIN users receiver
+            ON m.receiver_id = receiver.user_Id
+        WHERE m.sender_id = ?
+           OR m.receiver_id = ?
+        ORDER BY m.sent_at DESC
+        """;
+
+    try (
+        Connection conn = getConnection();
+        PreparedStatement stmt = conn.prepareStatement(sql)
+    ) {
+
+        stmt.setInt(1, userId);
+        stmt.setInt(2, userId);
+
+        try (ResultSet rs = stmt.executeQuery()) {
+
+            boolean any = false;
+
+            System.out.println("\n  MY INBOX");
+            System.out.println("  =========================================");
+
+            while (rs.next()) {
+
+                any = true;
+
+                String direction = rs.getInt("sender_id") == userId
+                    ? "Sent to: " + rs.getString("receiver_name")
+                    : "From: " + rs.getString("sender_name");
+
+                System.out.println(
+                    "\n  Message #" + rs.getInt("message_id")
+                    + "\n  " + direction
+                    + "\n  Message: " + rs.getString("message")
+                    + "\n  Date: " + rs.getTimestamp("sent_at")
+                );
+
+                System.out.println("  -----------------------------------------");
+            }
+
+            if (!any) {
+                System.out.println("  Your inbox is empty.");
+            }
+        }
+
+    } catch (SQLException e) {
+
+        System.out.println("Database error while loading inbox.");
+        System.out.println(e.getMessage());
+    }
+}
+    
     // ======================= STUDY TASK MANAGEMENT =======================
 
     // ADD TASK
@@ -504,11 +721,14 @@ public class Database {
 }
 // ======================= REPORTS =======================
 
-public void submitReport(int userId, String subject, String description) {
+
+    public void submitReport(int userId, String subject, String description, boolean directToAdmin) {
+
+    String status = directToAdmin ? "Forwarded" : "Pending";
 
     String sql = """
-        INSERT INTO reports (user_id, subject, description)
-        VALUES (?, ?, ?)
+        INSERT INTO reports (user_id, subject, description, status)
+        VALUES (?, ?, ?, ?)
         """;
 
     try (
@@ -519,10 +739,15 @@ public void submitReport(int userId, String subject, String description) {
         stmt.setInt(1, userId);
         stmt.setString(2, subject);
         stmt.setString(3, description);
+        stmt.setString(4, status);
 
         stmt.executeUpdate();
 
-        System.out.println("  Report submitted successfully.");
+        if (directToAdmin) {
+            System.out.println("  Report submitted directly to admin.");
+        } else {
+            System.out.println("  Report submitted to the student representative.");
+        }
 
     } catch (SQLException e) {
         System.out.println("Database error while submitting report.");
@@ -531,6 +756,7 @@ public void submitReport(int userId, String subject, String description) {
 }
 
 // ======================= REPORTS ======================= //
+    
     public void viewMyReports(int userId) {
 
     String sql = """
@@ -539,6 +765,7 @@ public void submitReport(int userId, String subject, String description) {
             subject,
             description,
             status,
+            admin_note,
             created_at
         FROM reports
         WHERE user_id = ?
@@ -559,13 +786,19 @@ public void submitReport(int userId, String subject, String description) {
         while (rs.next()) {
             any = true;
 
-            System.out.println(
-                "  #" + rs.getInt("report_id")
-                + " | " + rs.getString("subject")
-                + " | " + rs.getString("description")
-                + " | Status: " + rs.getString("status")
-                + " | " + rs.getString("created_at")
-            );
+            System.out.println("\n  Report ID: " + rs.getInt("report_id"));
+            System.out.println("  Subject: " + rs.getString("subject"));
+            System.out.println("  Description: " + rs.getString("description"));
+            System.out.println("  Status: " + rs.getString("status"));
+
+            String adminNote = rs.getString("admin_note");
+
+            if (adminNote != null && !adminNote.isBlank()) {
+                System.out.println("  Admin Note: " + adminNote);
+            }
+
+            System.out.println("  Created: " + rs.getTimestamp("created_at"));
+            System.out.println("  ----------------------------------------");
         }
 
         if (!any) {
@@ -577,8 +810,9 @@ public void submitReport(int userId, String subject, String description) {
         System.out.println(e.getMessage());
     }
 }
+
     
-public void viewPendingReports() {
+    public void viewPendingReports() {
 
     String sql = """
         SELECT
@@ -628,7 +862,7 @@ public void viewPendingReports() {
 }
 
 
-public void viewPendingStudentReports() {
+    public void viewPendingStudentReports() {
 
     String sql = """
         SELECT
@@ -677,16 +911,70 @@ public void viewPendingStudentReports() {
 }
 
 
+public void viewForwardedReports() {
+
+    String sql = """
+        SELECT
+            r.report_id,
+            u.name,
+            r.subject,
+            r.description,
+            r.status,
+            r.created_at
+        FROM reports r
+        JOIN users u ON r.user_id = u.user_Id
+        WHERE r.status = 'Forwarded'
+        ORDER BY r.created_at DESC
+        """;
+
+    try (
+        Connection conn = getConnection();
+        PreparedStatement ps = conn.prepareStatement(sql);
+        ResultSet rs = ps.executeQuery()
+    ) {
+
+        System.out.println("\n  FORWARDED REPORTS");
+        System.out.println("  ----------------------------------------");
+
+        boolean hasReports = false;
+
+        while (rs.next()) {
+            hasReports = true;
+
+            System.out.println("  Report ID: " + rs.getInt("report_id"));
+            System.out.println("  Reported by: " + rs.getString("name"));
+            System.out.println("  Subject: " + rs.getString("subject"));
+            System.out.println("  Description: " + rs.getString("description"));
+            System.out.println("  Status: " + rs.getString("status"));
+            System.out.println("  Date: " + rs.getTimestamp("created_at"));
+            System.out.println("  ----------------------------------------");
+        }
+
+        if (!hasReports) {
+            System.out.println("  No forwarded reports found.");
+        }
+
+    } catch (SQLException e) {
+        System.out.println("  Failed to retrieve forwarded reports: " + e.getMessage());
+    }
+}
+
+    
     public void forwardReport(int reportId) {
 
     String sql = """
-        UPDATE reports
-        SET status = 'Forwarded'
-        WHERE report_id = ?
+        UPDATE reports r
+        JOIN users u ON r.user_id = u.user_Id
+        SET r.status = 'Forwarded'
+        WHERE r.report_id = ?
+          AND r.status = 'Pending'
+          AND u.role = 'student'
         """;
 
-    try (Connection conn = getConnection();
-         PreparedStatement ps = conn.prepareStatement(sql)) {
+    try (
+        Connection conn = getConnection();
+        PreparedStatement ps = conn.prepareStatement(sql)
+    ) {
 
         ps.setInt(1, reportId);
 
@@ -695,7 +983,7 @@ public void viewPendingStudentReports() {
         if (rows > 0) {
             System.out.println("  Report forwarded to admin.");
         } else {
-            System.out.println("  Report not found.");
+            System.out.println("  Pending student report not found.");
         }
 
     } catch (SQLException e) {
@@ -704,11 +992,68 @@ public void viewPendingStudentReports() {
 }
     
     
+
     public void returnReport(int reportId, String note) {
 
-    System.out.println("  Return-for-more-info is not yet stored separately in the database.");
-    System.out.println("  Note: " + note);
+    String sql = """
+        UPDATE reports
+        SET status = 'Returned',
+            admin_note = ?
+        WHERE report_id = ?
+          AND status = 'Forwarded'
+        """;
+
+    try (
+        Connection conn = getConnection();
+        PreparedStatement ps = conn.prepareStatement(sql)
+    ) {
+
+        ps.setString(1, note);
+        ps.setInt(2, reportId);
+
+        int rows = ps.executeUpdate();
+
+        if (rows > 0) {
+            System.out.println("  Report returned for more information.");
+        } else {
+            System.out.println("  Forwarded report not found.");
+        }
+
+    } catch (SQLException e) {
+        System.out.println("  Failed to return report: " + e.getMessage());
+    }
 }
+    
+    
+    public void resolveReport(int reportId) {
+
+    String sql = """
+        UPDATE reports
+        SET status = 'Resolved'
+        WHERE report_id = ?
+          AND status = 'Forwarded'
+        """;
+
+    try (
+        Connection conn = getConnection();
+        PreparedStatement ps = conn.prepareStatement(sql)
+    ) {
+
+        ps.setInt(1, reportId);
+
+        int rows = ps.executeUpdate();
+
+        if (rows > 0) {
+            System.out.println("  Report marked as resolved.");
+        } else {
+            System.out.println("  Forwarded report not found.");
+        }
+
+    } catch (SQLException e) {
+        System.out.println("  Failed to resolve report: " + e.getMessage());
+    }
+}
+    
 
     public void viewFacultySchedule(int userId) {
 
@@ -777,20 +1122,19 @@ public void viewPendingStudentReports() {
         System.out.println(e.getMessage());
     }
 }
-
-
+    
     public void viewMyFacultyProfile(int userId) {
 
     String sql = """
         SELECT
-            f.faculty_id,
-            f.name,
-            f.faculty_rank,
-            f.department,
-            f.email,
-            f.preferred_medium
-        FROM faculty f
-        WHERE f.user_id = ?
+            faculty_id,
+            name,
+            faculty_rank,
+            department,
+            email,
+            preferred_medium
+        FROM faculty
+        WHERE user_id = ?
         """;
 
     try (
@@ -804,35 +1148,15 @@ public void viewPendingStudentReports() {
 
         if (rs.next()) {
 
-            System.out.println(
-                "  Faculty #: " + rs.getInt("faculty_id")
-            );
-
-            System.out.println(
-                "  Name: " + rs.getString("name")
-            );
-
-            System.out.println(
-                "  Rank: " + rs.getString("faculty_rank")
-            );
-
-            System.out.println(
-                "  Department: " + rs.getString("department")
-            );
-
-            System.out.println(
-                "  Email: " + rs.getString("email")
-            );
-
-            System.out.println(
-                "  Preferred Medium: " + rs.getString("preferred_medium")
-            );
+            System.out.println("  Faculty #: " + rs.getInt("faculty_id"));
+            System.out.println("  Name: " + rs.getString("name"));
+            System.out.println("  Rank: " + rs.getString("faculty_rank"));
+            System.out.println("  Department: " + rs.getString("department"));
+            System.out.println("  Email: " + rs.getString("email"));
+            System.out.println("  Preferred Medium: " + rs.getString("preferred_medium"));
 
         } else {
-
-            System.out.println(
-                "  No faculty profile is linked to this account yet."
-            );
+            System.out.println("  No faculty profile is linked to this account yet.");
         }
 
     } catch (SQLException e) {
@@ -840,14 +1164,56 @@ public void viewPendingStudentReports() {
         System.out.println(e.getMessage());
     }
 }
+    
+    public void updateMyFacultyProfile(
+        int userId,
+        String name,
+        String facultyRank,
+        String department,
+        String email,
+        String preferredMedium) {
 
+    String sql = """
+        UPDATE faculty
+        SET name = ?,
+            faculty_rank = ?,
+            department = ?,
+            email = ?,
+            preferred_medium = ?
+        WHERE user_id = ?
+        """;
 
+    try (
+        Connection conn = getConnection();
+        PreparedStatement stmt = conn.prepareStatement(sql)
+    ) {
+
+        stmt.setString(1, name);
+        stmt.setString(2, facultyRank);
+        stmt.setString(3, department);
+        stmt.setString(4, email);
+        stmt.setString(5, preferredMedium);
+        stmt.setInt(6, userId);
+
+        int rows = stmt.executeUpdate();
+
+        if (rows > 0) {
+            System.out.println("  Faculty profile updated successfully!");
+        } else {
+            System.out.println("  No faculty profile is linked to this account.");
+        }
+
+    } catch (SQLException e) {
+        System.out.println("  Failed to update faculty profile.");
+        System.out.println(e.getMessage());
+    }
+}
+    
     public void viewAllSchedules() {
 
     String sql = """
         SELECT
             s.schedule_id,
-            s.block_id,
             b.block_name,
             sub.subject_code,
             sub.subject_name,
@@ -877,7 +1243,7 @@ public void viewPendingStudentReports() {
             ),
             s.start_time
         """;
-    
+
     try (
         Connection conn = getConnection();
         PreparedStatement stmt = conn.prepareStatement(sql);
@@ -912,6 +1278,7 @@ public void viewPendingStudentReports() {
         System.out.println(e.getMessage());
     }
 }
+
 
     public void addSchedule(
         String day,
@@ -1335,6 +1702,7 @@ public void viewPendingStudentReports() {
         System.out.println("  Failed to delete announcement: " + e.getMessage());
     }
 }
+    
     public void viewReport(int reportId) {
 
     String sql = """
@@ -1345,14 +1713,17 @@ public void viewPendingStudentReports() {
             r.subject,
             r.description,
             r.status,
+            r.admin_note,
             r.created_at
         FROM reports r
         JOIN users u ON r.user_id = u.user_Id
         WHERE r.report_id = ?
         """;
 
-    try (Connection conn = getConnection();
-         PreparedStatement ps = conn.prepareStatement(sql)) {
+    try (
+        Connection conn = getConnection();
+        PreparedStatement ps = conn.prepareStatement(sql)
+    ) {
 
         ps.setInt(1, reportId);
 
@@ -1360,12 +1731,20 @@ public void viewPendingStudentReports() {
 
             if (rs.next()) {
 
+                System.out.println("\n  REPORT DETAILS");
                 System.out.println("  Report ID: " + rs.getInt("report_id"));
                 System.out.println("  Reporter: " + rs.getString("name"));
                 System.out.println("  Email: " + rs.getString("email"));
                 System.out.println("  Subject: " + rs.getString("subject"));
                 System.out.println("  Description: " + rs.getString("description"));
                 System.out.println("  Status: " + rs.getString("status"));
+
+                String adminNote = rs.getString("admin_note");
+
+                if (adminNote != null && !adminNote.isBlank()) {
+                    System.out.println("  Admin Note: " + adminNote);
+                }
+
                 System.out.println("  Created: " + rs.getTimestamp("created_at"));
 
             } else {
@@ -1377,83 +1756,4 @@ public void viewPendingStudentReports() {
         System.out.println("  Failed to view report: " + e.getMessage());
     }
 }
-
-    public void resolveReport(int reportId) {
-
-    String sql = """
-        UPDATE reports
-        SET status = 'Resolved'
-        WHERE report_id = ?
-        """;
-
-    try (Connection conn = getConnection();
-         PreparedStatement ps = conn.prepareStatement(sql)) {
-
-        ps.setInt(1, reportId);
-
-        int rows = ps.executeUpdate();
-
-        if (rows > 0) {
-            System.out.println("  Report marked as resolved.");
-        } else {
-            System.out.println("  Report not found.");
-        }
-
-    } catch (SQLException e) {
-        System.out.println("  Failed to resolve report: " + e.getMessage());
-    }
-}
-
-    public void viewForwardedReports() {
-
-    String sql = """
-        SELECT
-            r.report_id,
-            u.name,
-            u.email,
-            r.subject,
-            r.description,
-            r.status,
-            r.created_at
-        FROM reports r
-        JOIN users u ON r.user_id = u.user_Id
-        WHERE r.status = 'Forwarded'
-        ORDER BY r.report_id
-        """;
-
-    try (Connection conn = getConnection();
-         PreparedStatement ps = conn.prepareStatement(sql);
-         ResultSet rs = ps.executeQuery()) {
-
-        boolean any = false;
-
-        while (rs.next()) {
-            any = true;
-
-            System.out.println(
-                "  [" + rs.getInt("report_id") + "] "
-                + rs.getString("subject")
-                + " | " + rs.getString("status")
-            );
-
-            System.out.println(
-                "      Reporter: " + rs.getString("name")
-            );
-
-            System.out.println(
-                "      Description: " + rs.getString("description")
-            );
-
-            System.out.println();
-        }
-
-        if (!any) {
-            System.out.println("  No forwarded reports.");
-        }
-
-    } catch (SQLException e) {
-        System.out.println("  Failed to view forwarded reports: " + e.getMessage());
-    }
-}
-
 }
