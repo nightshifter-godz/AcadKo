@@ -182,44 +182,200 @@ public class AcadKo {
         db.viewAnnouncements();
 }
 
+    
+    // ======================= FACULTY FINDER =======================
 
-
+    // Student: View Faculty
     static void viewFaculty() {
+
         title("FACULTY FINDER");
+
         db.viewFaculty();
+
+        System.out.println();
+        System.out.println("  Press Enter to return...");
+        ask("");
     }
 
-
+    // Student Representative: View and Message Faculty
     static void messageFaculty(User u) {
 
-    viewFaculty();
+        if (u.role != Role.REP) {
+            System.out.println("  Access denied.");
+            return;
+        }
 
-    int facultyId = askInt("Faculty # to message (0 to cancel): ");
+        while (true) {
 
-    if (facultyId == 0) {
+            title("FACULTY FINDER");
+
+            db.viewFaculty();
+
+            System.out.println();
+            System.out.println("  [1] Open Faculty Conversation");
+            System.out.println("  [0] Back");
+
+            int choice = askInt("Choice: ");
+
+            if (choice == 0) {
+                return;
+            }
+
+            else if (choice == 1) {
+
+                int facultyId = askInt("Enter Faculty ID: ");
+
+                int facultyUserId = db.getFacultyUserId(facultyId);
+
+                if (facultyUserId == -1) {
+
+                    System.out.println(
+                        "  Faculty account not found or not linked."
+                    );
+
+                    continue;
+                }
+
+                if (facultyUserId == u.id) {
+
+                    System.out.println(
+                        "  You cannot message your own account."
+                    );
+
+                    continue;
+                }
+
+                title("FACULTY CONVERSATION");
+
+                db.viewConversation(u.id, facultyUserId);
+
+                String send = ask("\nSend a message? (Y/N): ");
+
+                if (send.equalsIgnoreCase("Y")) {
+
+                    String message = ask("Message: ");
+
+                    if (message.isBlank()) {
+
+                        System.out.println(
+                            "  Message cannot be empty."
+                        );
+
+                    } else {
+
+                        db.sendMessage(
+                            u.id,
+                            facultyUserId,
+                            message
+                        );
+                    }
+                }
+
+            } else {
+
+                System.out.println("  Invalid choice.");
+            }
+        }
+    }
+
+
+    // ======================= STUDENT REPRESENTATIVE FINDER =======================
+
+    static void studentRepresentativeFinder(User u) {
+
+    if (u.role != Role.PROFESSOR) {
+        System.out.println("  Access denied.");
         return;
     }
 
-    String message = ask("Message: ");
+    while (true) {
 
-    if (message.isEmpty()) {
-        System.out.println("  Message cannot be empty.");
+        title("STUDENT REPRESENTATIVE FINDER");
+
+        db.viewStudentRepresentatives();
+
+        System.out.println();
+        System.out.println("  [1] Open Conversation");
+        System.out.println("  [0] Back");
+
+        int choice = askInt("Choice: ");
+
+        if (choice == 0) {
+            return;
+        }
+
+        else if (choice == 1) {
+
+            int representativeId = askInt(
+                "Enter Representative User ID: "
+            );
+
+            if (!db.isStudentRepresentative(representativeId)) {
+
+                System.out.println("  Invalid Student Representative account.");
+                continue;
+            }
+
+            if (representativeId == u.id) {
+
+                System.out.println("  You cannot message your own account.");
+                continue;
+            }
+
+            title("STUDENT REPRESENTATIVE CONVERSATION");
+
+            db.viewConversation(u.id, representativeId);
+
+            String send = ask("\nSend a message? (Y/N): ");
+
+            if (send.equalsIgnoreCase("Y")) {
+
+                String message = ask("Message: ");
+
+                if (message.isBlank()) {
+
+                    System.out.println("  Message cannot be empty.");
+
+                } else {
+
+                    db.sendMessage(
+                        u.id,
+                        representativeId,
+                        message
+                    );
+
+                }
+            }
+
+        }
+
+        else {
+
+            System.out.println("  Invalid choice.");
+        }
+    }
+}
+
+    // ======================= PROFESSOR INBOX =======================
+
+    static void studentRepresentativeInbox(User u) {
+
+    if (u.role != Role.PROFESSOR) {
+        System.out.println("  Access denied.");
         return;
     }
 
-    int receiverId = db.getFacultyUserId(facultyId);
+    title("MY INBOX");
 
-    if (receiverId == -1) {
-        System.out.println("  This faculty member does not have a registered account yet.");
-        return;
-    }
+    db.viewInbox(u.id);
 
-    db.sendMessage(u.id, receiverId, message);
+    System.out.println();
+    System.out.println("  Press Enter to return...");
+    ask("");
 }
 
 
-
-static void studyPlanner(User u) {
+    static void studyPlanner(User u) {
     while (true) {
         title("STUDY PLANNER");
 
@@ -327,7 +483,9 @@ static void studyPlanner(User u) {
         return;
     }
 
-    db.submitReport(u.id, subject, description);
+    boolean directToAdmin = u.role != Role.STUDENT;
+
+    db.submitReport(u.id, subject, description, directToAdmin);
 }
 
     static void myReports(User u) {
@@ -436,6 +594,7 @@ static void studyPlanner(User u) {
 }
 
     // ======================= PROFESSOR =======================
+
     static void professorMenu(User u) {
 
     while (true) {
@@ -443,10 +602,11 @@ static void studyPlanner(User u) {
         title("PROFESSOR MENU - " + u.name);
 
         System.out.println("  1. My Schedule (view)");
-        System.out.println("  2. Faculty Finder (view)");
+        System.out.println("  2. Student Representative Finder (view + message)");
         System.out.println("  3. My Faculty Profile (modify)");
         System.out.println("  4. Announcements (view)");
         System.out.println("  5. Report Issue (schedule/faculty)");
+        System.out.println("  6. Inbox (view messages)");
         System.out.println("  0. Logout");
 
         int c = askInt("Choice: ");
@@ -456,44 +616,102 @@ static void studyPlanner(User u) {
         }
 
         else if (c == 1) {
-        title("MY SCHEDULE");
+
+            title("MY SCHEDULE");
             db.viewFacultySchedule(u.id);
 
         }
 
         else if (c == 2) {
-            viewFaculty();
+
+            studentRepresentativeFinder(u);
+
         }
 
         else if (c == 3) {
+
             editFacultyProfile(u);
+
         }
 
         else if (c == 4) {
+
             viewAnnouncements();
+
         }
 
         else if (c == 5) {
+
             reportIssue(u);
             myReports(u);
+
         }
 
-              else {
+        else if (c == 6) {
+
+            studentRepresentativeInbox(u);
+
+        }
+
+        else {
+
             System.out.println("  Invalid choice.");
         }
     }
 }
-
+    
     static void editFacultyProfile(User u) {
 
     title("MY FACULTY PROFILE");
 
+    // Display the current profile first
     db.viewMyFacultyProfile(u.id);
 
     System.out.println();
-    System.out.println("  Faculty profile is currently view-only.");
-    System.out.println("  Profile editing will be connected to MySQL next.");
+    System.out.println("  UPDATE FACULTY PROFILE");
+    System.out.println("  Leave this screen if you do not want to make changes.");
+    System.out.println();
+
+    String name = ask("New name: ");
+    String facultyRank = ask("New faculty rank: ");
+    String department = ask("New department: ");
+    String email = ask("New faculty email: ");
+    String preferredMedium = ask("New preferred medium: ");
+
+    if (name.isBlank() || facultyRank.isBlank()
+            || department.isBlank() || email.isBlank()
+            || preferredMedium.isBlank()) {
+
+        System.out.println("  All fields are required. Profile was not updated.");
+        return;
+    }
+
+    System.out.println();
+    System.out.println("  CONFIRM PROFILE UPDATE");
+    System.out.println("  Name: " + name);
+    System.out.println("  Rank: " + facultyRank);
+    System.out.println("  Department: " + department);
+    System.out.println("  Email: " + email);
+    System.out.println("  Preferred Medium: " + preferredMedium);
+
+    String confirm = ask("Save changes? (Y/N): ");
+
+    if (confirm.equalsIgnoreCase("Y")) {
+
+        db.updateMyFacultyProfile(
+            u.id,
+            name,
+            facultyRank,
+            department,
+            email,
+            preferredMedium
+        );
+
+    } else {
+        System.out.println("  Profile update cancelled.");
+    }
 }
+
 
 
     // ======================= ADMIN =======================
@@ -778,8 +996,11 @@ static void studyPlanner(User u) {
     }
 }    
     /** Reporting flow (admin side): View -> Review/Modify -> Resolve? Yes: Mark Resolved / No: Reject-Return. */
+    
     static void reportsMgmt() {
+
     while (true) {
+
         title("REPORTS MANAGEMENT");
 
         db.viewForwardedReports();
@@ -787,27 +1008,48 @@ static void studyPlanner(User u) {
         System.out.println();
         System.out.println("  [1] Review Report");
         System.out.println("  [2] Mark Resolved");
+        System.out.println("  [3] Return Report");
         System.out.println("  [0] Back");
 
         int c = askInt("Choice: ");
 
         if (c == 0) {
             return;
+        }
 
-        } else if (c == 1) {
+        else if (c == 1) {
 
             int reportId = askInt("Report ID: ");
 
             System.out.println();
             db.viewReport(reportId);
 
-        } else if (c == 2) {
+        }
+
+        else if (c == 2) {
 
             int reportId = askInt("Report ID to resolve: ");
 
             db.resolveReport(reportId);
 
-        } else {
+        }
+
+        else if (c == 3) {
+
+            int reportId = askInt("Report ID to return: ");
+
+            String note = ask("Reason for returning the report: ");
+
+            if (note.isBlank()) {
+                System.out.println("  A reason is required.");
+                continue;
+            }
+
+            db.returnReport(reportId, note);
+
+        }
+
+        else {
             System.out.println("  Invalid choice.");
         }
     }
