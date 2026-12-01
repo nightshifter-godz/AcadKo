@@ -119,7 +119,7 @@ CREATE TABLE `messages` (
   KEY `receiver_id` (`receiver_id`),
   CONSTRAINT `messages_ibfk_1` FOREIGN KEY (`sender_id`) REFERENCES `users` (`user_Id`),
   CONSTRAINT `messages_ibfk_2` FOREIGN KEY (`receiver_id`) REFERENCES `users` (`user_Id`)
-) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=4 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -128,7 +128,7 @@ CREATE TABLE `messages` (
 
 LOCK TABLES `messages` WRITE;
 /*!40000 ALTER TABLE `messages` DISABLE KEYS */;
-INSERT INTO `messages` VALUES (1,12,13,'Hello, I just want to confirm our schedule for tomorrow?','2026-10-19 19:10:55');
+INSERT INTO `messages` VALUES (1,12,13,'Hello, I just want to confirm our schedule for tomorrow?','2026-10-19 19:10:55'),(2,13,12,'Schedule for tomorrow is confirmed, please be present at 9:30 AM.','2026-11-14 07:48:43'),(3,12,13,'Good day, Sir! Pa-confirm po ng class for tom. Thanks.','2026-11-23 00:07:36');
 /*!40000 ALTER TABLE `messages` ENABLE KEYS */;
 UNLOCK TABLES;
 
@@ -150,7 +150,7 @@ CREATE TABLE `reports` (
   PRIMARY KEY (`report_id`),
   KEY `user_id` (`user_id`),
   CONSTRAINT `reports_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`user_Id`)
-) ENGINE=InnoDB AUTO_INCREMENT=7 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=12 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -159,7 +159,7 @@ CREATE TABLE `reports` (
 
 LOCK TABLES `reports` WRITE;
 /*!40000 ALTER TABLE `reports` DISABLE KEYS */;
-INSERT INTO `reports` VALUES (1,8,'Schedule','Wrong Schedule',NULL,'Resolved','2026-10-19 19:09:47'),(2,12,'Schedule','Wrong schedule',NULL,'Pending','2026-10-19 19:12:41'),(3,11,'Schedule','Wrong DSA Schedule',NULL,'Resolved','2026-11-07 04:13:51'),(4,11,'Schedule','0',NULL,'Pending','2026-11-09 00:45:12'),(5,11,'Schedule','Wrong Schedule for Monday INTE 201',NULL,'Pending','2026-11-09 02:45:22'),(6,11,'Schedule','Wrong DSA Schedule',NULL,'Forwarded','2026-11-13 02:48:50');
+INSERT INTO `reports` VALUES (1,8,'Schedule','Wrong Schedule',NULL,'Resolved','2026-10-19 19:09:47'),(2,12,'Schedule','Wrong schedule',NULL,'Pending','2026-10-19 19:12:41'),(3,11,'Schedule','Wrong DSA Schedule',NULL,'Resolved','2026-11-07 04:13:51'),(4,11,'Schedule','0',NULL,'Pending','2026-11-09 00:45:12'),(5,11,'Schedule','Wrong Schedule for Monday INTE 201',NULL,'Pending','2026-11-09 02:45:22'),(6,11,'Schedule','Wrong DSA Schedule',NULL,'Resolved','2026-11-13 02:48:50'),(7,11,'Schedule','Wrong DSA Schedule',NULL,'Resolved','2026-11-23 00:54:59'),(8,11,'Schedule','Wrong DSA Schedule',NULL,'Resolved','2026-11-23 00:55:02'),(9,11,'Schedule','Wrong DSA Schedule',NULL,'Forwarded','2026-11-23 00:56:12'),(10,11,'Room','Room 309 is not available',NULL,'Pending','2026-11-23 01:07:29'),(11,11,'Schedule','Wrong Structured Programming 3 schedule',NULL,'Pending','2026-11-23 01:52:49');
 /*!40000 ALTER TABLE `reports` ENABLE KEYS */;
 UNLOCK TABLES;
 
@@ -243,12 +243,14 @@ CREATE TABLE `study_tasks` (
   `task_id` int NOT NULL AUTO_INCREMENT,
   `user_id` int NOT NULL,
   `task` varchar(255) NOT NULL,
+  `subject` varchar(255) DEFAULT NULL,
   `due_date` date DEFAULT NULL,
+  `priority` enum('High','Medium','Low') NOT NULL DEFAULT 'Medium',
   `status` enum('Pending','Completed') NOT NULL DEFAULT 'Pending',
   PRIMARY KEY (`task_id`),
   KEY `user_id` (`user_id`),
   CONSTRAINT `study_tasks_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`user_Id`)
-) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=9 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -257,7 +259,7 @@ CREATE TABLE `study_tasks` (
 
 LOCK TABLES `study_tasks` WRITE;
 /*!40000 ALTER TABLE `study_tasks` DISABLE KEYS */;
-INSERT INTO `study_tasks` VALUES (1,11,'Assignment','2026-11-10','Pending'),(2,11,'Review','2026-11-12','Completed');
+INSERT INTO `study_tasks` VALUES (2,11,'Review',NULL,'2026-11-12','Medium','Completed'),(3,11,'Coding - Progress','Programming 3 (Structured Programming)','2026-11-24','High','Pending'),(4,11,'Assignment','Social and Professional Issues in Computing','2026-12-19','Medium','Pending'),(5,11,'Video Editing','Physical Activity Towards Health and Fitness 3','2026-11-25','High','Pending');
 /*!40000 ALTER TABLE `study_tasks` ENABLE KEYS */;
 UNLOCK TABLES;
 
@@ -324,4 +326,4 @@ UNLOCK TABLES;
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
--- Dump completed on 2026-11-14 13:27:32
+-- Dump completed on 2026-12-01  8:31:45
