@@ -8,6 +8,8 @@ import com.acadko.database.database;
 import com.acadko.models.Task;
 import com.acadko.models.Report;
 import com.acadko.database.StudyTaskDAO;
+import com.acadko.database.ReportDAO;
+
 
 import javax.swing.*;
 import javax.swing.border.*;
@@ -196,6 +198,7 @@ import javax.swing.table.DefaultTableModel;
     private Color COLOR_BLACK;
     private Color COLOR_TEXT_BLACK;
     private final StudyTaskDAO studyTaskDAO = new StudyTaskDAO();
+    private final ReportDAO reportDAO = new ReportDAO();
 
 
     // ====================== CONSTRUCTOR ======================
@@ -244,37 +247,6 @@ import javax.swing.table.DefaultTableModel;
     }
 
     
-    boolean addReport(String type, String details, String by,
-               String role, String status, String target) {
-
-    String sql = "INSERT INTO reports (user_id, subject, description, status) "
-               + "SELECT user_Id, ?, ?, ? FROM users WHERE email = ?";
-
-    try (Connection conn = database.getConnection();
-         PreparedStatement stmt = conn.prepareStatement(sql)) {
-
-        stmt.setString(1, type);
-        stmt.setString(2, details);
-        stmt.setString(3, status);
-        stmt.setString(4, currentUserEmail);
-
-        int inserted = stmt.executeUpdate();
-
-        if (inserted == 0) {
-            warn("Unable to identify your account. Please log in again.");
-            return false;
-        }
-
-        loadReports();
-        return true;
-
-    } catch (SQLException e) {
-        e.printStackTrace();
-        warn("Failed to submit report.");
-        return false;
-    }
-}
-
     // ====================== 1. SIGN-IN SCREEN ======================
     private JPanel createLoginScreen() {
         JPanel panel = new JPanel(null);
@@ -3989,64 +3961,149 @@ import javax.swing.table.DefaultTableModel;
         }
 
         // ====================== REPORT ISSUE ======================
-   
-    
-void loadReports() {
-    reports.clear();
+        
+        // add report
+        boolean addReport(String type, String details, String by,
+                  String role, String status, String target) {
 
-    String sql =
-        "SELECT r.report_id, r.user_id, r.subject, " +
-        "r.description, r.admin_note, r.status, r.created_at, " +
-        "u.name, u.email, u.role, b.block_name, s.block_id " +
-        "FROM reports r " +
-        "JOIN users u ON r.user_id = u.user_Id " +
-        "LEFT JOIN students s ON u.user_Id = s.user_id " +
-        "LEFT JOIN blocks b ON s.block_id = b.block_id " +
-        "ORDER BY r.created_at DESC";
+    try {
+        boolean inserted = reportDAO.addReport(
+                type, details, status, currentUserEmail
+        );
 
-    try (Connection conn = database.getConnection();
-         PreparedStatement stmt = conn.prepareStatement(sql);
-         ResultSet rs = stmt.executeQuery()) {
-
-        while (rs.next()) {
-            Report r = new Report();
-
-            r.id = rs.getInt("report_id");
-            r.userId = rs.getInt("user_id");
-            r.type = rs.getString("subject");
-            r.details = rs.getString("description");
-            r.adminNote = rs.getString("admin_note");
-            r.status = rs.getString("status");
-            r.by = rs.getString("name");
-            r.email = rs.getString("email");
-            r.role = rs.getString("role");
-            r.block = rs.getString("block_name");
-            r.blockId = rs.getInt("block_id");
-            if (rs.wasNull()) {
-                r.blockId = 0;
-            }
-
-            Timestamp created = rs.getTimestamp("created_at");
-
-            if (created != null) {
-                r.date = created.toLocalDateTime()
-                        .toLocalDate()
-                        .format(DATE_FMT);
-            }
-
-            r.target = r.role.equalsIgnoreCase("professor")
-                    || r.status.equals("Forwarded")
-                    ? "ADMIN" : "REP";
-
-            reports.add(r);
+        if (!inserted) {
+            warn("Unable to identify your account. Please log in again.");
+            return false;
         }
+
+        loadReports();
+        return true;
 
     } catch (SQLException e) {
         e.printStackTrace();
-        warn("Failed to load reports from database.");
+        warn("Failed to submit report.");
+        return false;
     }
 }
+    
+        // read/view report
+      void loadReports() {
+      reports.clear();
 
+      try {
+          reports.addAll(reportDAO.loadReports());
+
+      } catch (SQLException e) {
+          e.printStackTrace();
+          warn("Failed to load reports from database.");
+      }
+  }
+    
+    // edit report
+      boolean editReport(Report report) {
+    if (!canManageReport(report)) {
+        warn("You do not have permission to edit this report.");
+        return false;
+    }
+    
+     JTextField subjectField = new JTextField(report.type, 24);
+    JTextArea detailsArea = new JTextArea(report.details, 6, 30);
+    detailsArea.setLineWrap(true);
+    detailsArea.setWrapStyleWord(true);
+    detailsArea.setFont(FONT_NORMAL);
+
+    JPanel form = new JPanel(new BorderLayout(8, 8));
+    JPanel top = new JPanel(new BorderLayout(6, 0));
+    top.add(new JLabel("Subject:"), BorderLayout.WEST);
+    top.add(subjectField, BorderLayout.CENTER);
+    form.add(top, BorderLayout.NORTH);
+    form.add(new JScrollPane(detailsArea), BorderLayout.CENTER);
+    form.setPreferredSize(new Dimension(420, 210));
+
+    int choice = JOptionPane.showConfirmDialog(this, form,
+            "Edit report #" + report.id,
+            JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+
+    if (choice != JOptionPane.OK_OPTION) return false;
+
+    String subject = subjectField.getText().trim();
+    String details = detailsArea.getText().trim();
+
+    if (subject.isEmpty() || subject.length() > 150 || details.length() < 10) {
+        warn("Enter a subject (up to 150 characters) and details of at least 10 characters.");
+        return false;
+    }
+
+    try {
+        boolean updated = reportDAO.editReport(
+                report.id,
+                currentUserId,
+                currentUserBlockId,
+                currentUserRole,
+                subject,
+                details
+        );
+
+        if (!updated) {
+            warn("Report was not found or you do not have permission to edit it.");
+            loadReports();
+            return false;
+        }
+
+        logActivity("Report #" + report.id + " edited by " + currentUserName);
+        loadReports();
+        info("Report updated successfully.");
+        return true;
+
+    } catch (SQLException ex) {
+        ex.printStackTrace();
+        warn("Failed to update report in MySQL.");
+        return false;
+    }
+}
+    
+    // delete report
+    boolean deleteReport(Report report, boolean onlyOwner) {
+    if (!canManageReport(report)) {
+        warn("You do not have permission to delete this report.");
+        return false;
+    }
+
+    String message = isAdmin()
+            ? "Permanently delete report #" + report.id + " from the database?"
+            : "Delete report #" + report.id + "? This cannot be undone.";
+
+    int choice = JOptionPane.showConfirmDialog(this, message, "Delete report",
+            JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+
+    if (choice != JOptionPane.YES_OPTION) return false;
+
+    try {
+        boolean deleted = reportDAO.deleteReport(
+                report.id,
+                currentUserId,
+                currentUserBlockId,
+                currentUserRole
+        );
+
+        if (!deleted) {
+            warn("Report was not found or you do not have permission to delete it.");
+            loadReports();
+            return false;
+        }
+
+        logActivity("Report #" + report.id + " deleted by " + currentUserName);
+        loadReports();
+        info("Report deleted successfully.");
+        return true;
+
+    } catch (SQLException ex) {
+        ex.printStackTrace();
+        warn("Failed to delete report from MySQL.");
+        return false;
+    }
+}        
+    
         JComponent reportFormPage() {
         JPanel body = vbox();
         JPanel c = card();
@@ -4307,77 +4364,8 @@ void loadReports() {
         page.putClientProperty("noscroll", Boolean.TRUE);
         return page;
     }
-
-
-    boolean editReport(Report report) {
-        if (!canManageReport(report)) {
-            warn("You do not have permission to edit this report.");
-            return false;
-        }
-
-        JTextField subjectField = new JTextField(report.type, 24);
-        JTextArea detailsArea = new JTextArea(report.details, 6, 30);
-        detailsArea.setLineWrap(true);
-        detailsArea.setWrapStyleWord(true);
-        detailsArea.setFont(FONT_NORMAL);
-        JPanel form = new JPanel(new BorderLayout(8, 8));
-        JPanel top = new JPanel(new BorderLayout(6, 0));
-        top.add(new JLabel("Subject:"), BorderLayout.WEST);
-        top.add(subjectField, BorderLayout.CENTER);
-        form.add(top, BorderLayout.NORTH);
-        form.add(new JScrollPane(detailsArea), BorderLayout.CENTER);
-        form.setPreferredSize(new Dimension(420, 210));
-
-        int choice = JOptionPane.showConfirmDialog(this, form, "Edit report #" + report.id,
-                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-        if (choice != JOptionPane.OK_OPTION) return false;
-
-        String subject = subjectField.getText().trim();
-        String details = detailsArea.getText().trim();
-        if (subject.isEmpty() || subject.length() > 150 || details.length() < 10) {
-            warn("Enter a subject (up to 150 characters) and details of at least 10 characters.");
-            return false;
-        }
-
-        String sql;
-        if (isAdmin()) {
-            sql = "UPDATE reports SET subject = ?, description = ? WHERE report_id = ?";
-        } else if (isRep()) {
-            sql = "UPDATE reports r JOIN users u ON u.user_Id = r.user_id "
-                + "LEFT JOIN students s ON r.user_id = s.user_id "
-                + "SET r.subject = ?, r.description = ? "
-                + "WHERE r.report_id = ? AND (r.user_id = ? "
-                + "OR (u.role = 'STUDENT' AND s.block_id = ?))";
-        } else {
-            sql = "UPDATE reports SET subject = ?, description = ? WHERE report_id = ? AND user_id = ?";
-        }
-
-        try (Connection conn = database.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-            stmt.setString(1, subject);
-            stmt.setString(2, details);
-            stmt.setInt(3, report.id);
-            if (isRep()) {
-                stmt.setInt(4, currentUserId);
-                stmt.setInt(5, currentUserBlockId);
-            } else if (!isAdmin()) stmt.setInt(4, currentUserId);
-            int updated = stmt.executeUpdate();
-            if (updated == 0) {
-                warn("Report was not found or you do not have permission to edit it.");
-                loadReports();
-                return false;
-            }
-            logActivity("Report #" + report.id + " edited by " + currentUserName);
-            loadReports();
-            info("Report updated successfully.");
-            return true;
-        } catch (SQLException ex) {
-            ex.printStackTrace();
-            warn("Failed to update report in MySQL.");
-            return false;
-        }
-    }
-
+      
+  
     boolean canManageReport(Report report) {
         if (isAdmin()) return true;
         if (report.userId == currentUserId) return true;
@@ -4389,117 +4377,88 @@ void loadReports() {
         return report.userId == currentUserId;
     }
 
-    boolean deleteReport(Report report, boolean onlyOwner) {
-        if (!canManageReport(report)) {
-            warn("You do not have permission to delete this report.");
-            return false;
-        }
-        String message = isAdmin()
-                ? "Permanently delete report #" + report.id + " from the database?"
-                : "Delete report #" + report.id + "? This cannot be undone.";
-        int choice = JOptionPane.showConfirmDialog(this, message, "Delete report",
-                JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
-        if (choice != JOptionPane.YES_OPTION) return false;
-
-        String sql;
-        if (isAdmin()) {
-            sql = "DELETE FROM reports WHERE report_id = ?";
-        } else if (isRep()) {
-            sql = "DELETE r FROM reports r JOIN users u ON u.user_Id = r.user_id "
-                + "LEFT JOIN students s ON r.user_id = s.user_id "
-                + "WHERE r.report_id = ? AND (r.user_id = ? "
-                + "OR (u.role = 'STUDENT' AND s.block_id = ?))";
-        } else {
-            sql = "DELETE FROM reports WHERE report_id = ? AND user_id = ?";
-        }
-        try (Connection conn = database.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-            stmt.setInt(1, report.id);
-            if (isRep()) {
-                stmt.setInt(2, currentUserId);
-                stmt.setInt(3, currentUserBlockId);
-            } else if (!isAdmin()) stmt.setInt(2, currentUserId);
-            int deleted = stmt.executeUpdate();
-            if (deleted == 0) {
-                warn("Report was not found or you do not have permission to delete it.");
-                loadReports();
-                return false;
-            }
-            logActivity("Report #" + report.id + " deleted by " + currentUserName);
-            loadReports();
-            info("Report deleted successfully.");
-            return true;
-        } catch (SQLException ex) {
-            ex.printStackTrace();
-            warn("Failed to delete report from MySQL.");
-            return false;
-        }
-    }
-
+    // update report status
     boolean updateReportStatus(Report report, String newStatus) {
-        if (!isAdmin() && (!isRep() || !canManageReport(report))) {
-            warn("You do not have permission to update this report's status.");
-            return false;
-        }
-        String sql = "UPDATE reports SET status = ? WHERE report_id = ?";
-        try (Connection conn = database.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-            stmt.setString(1, newStatus);
-            stmt.setInt(2, report.id);
-            int updated = stmt.executeUpdate();
-            if (updated == 0) {
-                warn("Report was not found in the database. Please refresh and try again.");
-                loadReports();
-                return false;
-            }
-
-            // Notify the student/report owner after the status update succeeds.
-            String statusTitle = "Report #" + report.id + " " + newStatus;
-            String statusMessage;
-            if ("Forwarded".equalsIgnoreCase(newStatus)) {
-                statusMessage = "Your student representative forwarded your report to the Admin for review.";
-            } else if ("Resolved".equalsIgnoreCase(newStatus)) {
-                statusMessage = "Your report has been marked resolved.";
-            } else if ("Returned".equalsIgnoreCase(newStatus)) {
-                statusMessage = "Your report was returned. Please review it in Report Issue.";
-            } else {
-                statusMessage = "Your report status changed to " + newStatus + ".";
-            }
-            createProfileNotification(report.userId, statusTitle, statusMessage, "Report", report.id);
-
-            // Forwarded reports also notify the Admin account(s) in their Profile.
-            if ("Forwarded".equalsIgnoreCase(newStatus)) {
-                String adminSql = "SELECT user_Id FROM users WHERE UPPER(TRIM(role)) = 'ADMIN'";
-                try (PreparedStatement admins = conn.prepareStatement(adminSql); ResultSet ars = admins.executeQuery()) {
-                    while (ars.next()) {
-                        int adminId = ars.getInt(1);
-                        if (adminId != report.userId) {
-                            createProfileNotification(adminId, "Report #" + report.id + " forwarded",
-                                "A student representative forwarded " + report.by + "'s report (" + report.type + ") for Admin review.",
-                                "Report", report.id);
-                        }
-                    }
-                } catch (SQLException adminEx) {
-                    adminEx.printStackTrace();
-                }
-            }
-            loadReports();
-            for (Report refreshed : reports) {
-                if (refreshed.id == report.id) {
-                    report.status = refreshed.status;
-                    report.target = refreshed.target;
-                    report.adminNote = refreshed.adminNote;
-                    report.blockId = refreshed.blockId;
-                    break;
-                }
-            }
-            return true;
-        } catch (SQLException ex) {
-            ex.printStackTrace();
-            warn("Failed to update report status in MySQL.");
-            return false;
-        }
+    if (!isAdmin() && (!isRep() || !canManageReport(report))) {
+        warn("You do not have permission to update this report's status.");
+        return false;
     }
+
+    try {
+        boolean updated = reportDAO.updateReportStatus(report.id, newStatus);
+
+        if (!updated) {
+            warn("Report was not found in the database. Please refresh and try again.");
+            loadReports();
+            return false;
+        }
+
+        // Notify the student/report owner after the status update succeeds.
+        String statusTitle = "Report #" + report.id + " " + newStatus;
+        String statusMessage;
+
+        if ("Forwarded".equalsIgnoreCase(newStatus)) {
+            statusMessage = "Your student representative forwarded your report to the Admin for review.";
+        } else if ("Resolved".equalsIgnoreCase(newStatus)) {
+            statusMessage = "Your report has been marked resolved.";
+        } else if ("Returned".equalsIgnoreCase(newStatus)) {
+            statusMessage = "Your report was returned. Please review it in Report Issue.";
+        } else {
+            statusMessage = "Your report status changed to " + newStatus + ".";
+        }
+
+        createProfileNotification(
+                report.userId, statusTitle, statusMessage, "Report", report.id
+        );
+
+        // Forwarded reports also notify the Admin account(s) in their Profile.
+        if ("Forwarded".equalsIgnoreCase(newStatus)) {
+            String adminSql = "SELECT user_Id FROM users WHERE UPPER(TRIM(role)) = 'ADMIN'";
+
+            try (Connection conn = database.getConnection();
+                 PreparedStatement admins = conn.prepareStatement(adminSql);
+                 ResultSet ars = admins.executeQuery()) {
+
+                while (ars.next()) {
+                    int adminId = ars.getInt(1);
+
+                    if (adminId != report.userId) {
+                        createProfileNotification(
+                                adminId,
+                                "Report #" + report.id + " forwarded",
+                                "A student representative forwarded " + report.by
+                                        + "'s report (" + report.type + ") for Admin review.",
+                                "Report",
+                                report.id
+                        );
+                    }
+                }
+            } catch (SQLException adminEx) {
+                adminEx.printStackTrace();
+            }
+        }
+
+        loadReports();
+
+        for (Report refreshed : reports) {
+            if (refreshed.id == report.id) {
+                report.status = refreshed.status;
+                report.target = refreshed.target;
+                report.adminNote = refreshed.adminNote;
+                report.blockId = refreshed.blockId;
+                break;
+            }
+        }
+
+        return true;
+
+    } catch (SQLException ex) {
+        ex.printStackTrace();
+        warn("Failed to update report status in MySQL.");
+        return false;
+    }
+}
+
 
     Report selectedReport(JTable t, List<Report> shown) {
         int i = t.getSelectedRow();
