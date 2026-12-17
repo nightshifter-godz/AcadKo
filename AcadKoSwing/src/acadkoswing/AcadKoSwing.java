@@ -3,6 +3,7 @@
  * Click nbfs://nbhost/SystemFileSystem/Templates/Classes/Main.java to edit this template
  */
 package acadkoswing;
+import java.util.function.BiConsumer;
 
 import javax.swing.*;
 import javax.swing.border.*;
@@ -98,12 +99,6 @@ import java.sql.Types;
     List<String> coordination = new ArrayList<>();
     int reportCounter = 1;
 
-    //==== For block poll ====
-    String pollQuestion = "Which consultation slot works best for the Capstone proposal?";
-    String[] pollOptions = {"Tue 1:00 PM", "Thu 3:00 PM", "Fri 10:00 AM"};
-    int[] pollVotes = {12, 9, 5};
-    boolean pollVoted = false;
-    boolean pollClosed = false;
     private Color COLOR_BLACK;
     private Color COLOR_TEXT_BLACK;
 
@@ -115,7 +110,7 @@ import java.sql.Types;
     LocalDate due;
     boolean done;
 
-    // For existing sample tasks
+    // For tasks without a database ID
     Task(String title, String subject, LocalDate due, String priority, boolean done) {
         this.taskId = -1;
         this.title = title;
@@ -171,32 +166,34 @@ import java.sql.Types;
         cardLayout.show(mainPanel, "LOGIN");
     }
     
+    static final String[] REPLY_TIMES = {
+        "Within an hour", "Within a few hours", "Same day", "Within 24 hours",
+        "1-2 days", "3-5 days", "Within a week"
+    };
+
+    // Adds a block to MySQL once, so it appears in every Block dropdown.
+    void ensureBlockExists(String name) {
+        String sql = "INSERT INTO blocks (block_name) SELECT ? FROM DUAL "
+                + "WHERE NOT EXISTS (SELECT 1 FROM blocks WHERE LOWER(TRIM(block_name)) = LOWER(TRIM(?)))";
+        try (Connection conn = database.getConnection();
+             PreparedStatement pst = conn.prepareStatement(sql)) {
+            pst.setString(1, name);
+            pst.setString(2, name);
+            pst.executeUpdate();
+        } catch (SQLException ex) {
+            System.err.println("Unable to add block " + name + ": " + ex.getMessage());
+        }
+    }
+
     void loadData() {
+        ensureBlockExists("DOMT");
         schedule.addAll(loadSchedules());
 
         faculty.addAll(loadFaculty());
 
         users.addAll(loadUsers());
 
-        String[][] ann = {
-            {"Midterm examination week", "Academic", "All students", "Oct 5, 2026", "Yes",
-                "Midterm exams run next week. Bring your valid school ID and arrive 15 minutes early."},
-            {"Class advisory for Monday, October 12", "Suspension", "All students", "Oct 10, 2026", "No",
-                "Please check your block group chat for the latest advisory on Monday classes."},
-            {"Capstone proposal consultation slots", "Block", "BSIT 3-1", "Oct 9, 2026", "No",
-                "Vote in the block poll on your dashboard for the consultation slot that works for everyone."},
-            {"College Week opening program", "Events", "All students", "Oct 8, 2026", "No",
-                "Opening program starts at 8:00 AM at the university gym. Come in your college shirt."},
-            {"Pre-enrollment advising for 2nd Semester", "Enrollment", "All students", "Oct 2, 2026", "No",
-                "Advising schedule is posted at the Registrar's Office. Bring your grade slip."},};
-        announcements.addAll(Arrays.asList(ann));
-
-        activity.add("Schedule for BSIT 3-1 saved by Admin User");
-        activity.add("Announcement \"Class advisory for Monday, October 12\" published");
-        activity.add("Faculty profile updated: Josefina Aquino");
-
-        coordination.add("Messaged Prof. Mendoza about the quiz date");
-        coordination.add("Posted a reminder: bring valid ID on exam week");
+        // Announcements and user records are loaded from MySQL when their pages are opened.
     }
 
     
@@ -221,6 +218,7 @@ import java.sql.Types;
             return false;
         }
 
+        logActivity("Report submitted: " + type);
         loadReports();
         return true;
 
@@ -314,12 +312,14 @@ import java.sql.Types;
 
         lblError.setVisible(false);
 
-        String sql = "SELECT u.user_Id, u.name, u.email, u.role, " +
-             "s.student_id, s.pup_email, s.block_id, b.block_name " +
-             "FROM users u " +
-             "LEFT JOIN students s ON u.user_Id = s.user_id " +
-             "LEFT JOIN blocks b ON s.block_id = b.block_id " +
-             "WHERE u.email = ? AND u.password = ? LIMIT 1";
+        String sql = "SELECT u.user_Id, u.name, u.email, u.role, "
+        + "f.name AS faculty_name, "
+        + "s.student_id, s.pup_email, s.block_id, b.block_name "
+        + "FROM users u "
+        + "LEFT JOIN students s ON u.user_Id = s.user_id "
+        + "LEFT JOIN blocks b ON s.block_id = b.block_id "
+        + "LEFT JOIN faculty f ON u.user_Id = f.user_id "
+        + "WHERE u.email = ? AND u.password = ? LIMIT 1";
 
         try (Connection conn = database.getConnection();
              PreparedStatement pst = conn.prepareStatement(sql)) {
@@ -365,8 +365,9 @@ import java.sql.Types;
             profName = "";
 
            if (currentUserRole.equals("PROFESSOR")) {
-              profName = currentUserName;
-           }
+           String facultyName = rs.getString("faculty_name");
+           profName = facultyName != null ? facultyName : currentUserName;
+}
 
            // Clear login fields
            txtUser.setText("");
@@ -376,8 +377,7 @@ import java.sql.Types;
               mainPanel.remove(dashboardPanel);
            }
 
-           pollVoted = false;
-           dashboardPanel = createDashboardWrapper();
+              dashboardPanel = createDashboardWrapper();
            mainPanel.add(dashboardPanel, "DASHBOARD");
            cardLayout.show(mainPanel, "DASHBOARD");
 
@@ -498,10 +498,25 @@ import java.sql.Types;
 
         JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
         right.setOpaque(false);
-        JLabel who = new JLabel(currentUserName + "  \u00B7  " + currentUserRole);
+
+        JPanel userInfo = new JPanel();
+        userInfo.setLayout(new BoxLayout(userInfo, BoxLayout.Y_AXIS));
+        userInfo.setOpaque(false);
+
+        JLabel who = new JLabel(currentUserName);
         who.setForeground(Color.WHITE);
-        who.setFont(FONT_NORMAL);
-        right.add(who);   // Logout is now in the bottom nav
+        who.setFont(FONT_BOLD);
+        who.setAlignmentX(Component.RIGHT_ALIGNMENT);
+
+        JLabel role = new JLabel(currentUserRole);
+        role.setForeground(Color.WHITE);
+        role.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        role.setAlignmentX(Component.RIGHT_ALIGNMENT);
+
+        userInfo.add(who);
+        userInfo.add(role);
+
+        right.add(userInfo);
         top.add(right, BorderLayout.EAST);
 
         contentHolder = new JPanel(new BorderLayout());
@@ -547,6 +562,15 @@ import java.sql.Types;
 
     currentPage = name;
     contentHolder.removeAll();
+
+    // Refresh the source records before building dashboards so workload figures
+    // always reflect the latest schedules and faculty limits saved in MySQL.
+    if ("Dashboard".equals(name)) {
+        faculty.clear();
+        faculty.addAll(loadFaculty());
+        schedule.clear();
+        schedule.addAll(loadSchedules());
+    }
 
     // Refresh MySQL tasks and check due-date reminders when the Study Planner is opened.
     if ("Study Planner".equals(name) && currentUserId > 0) {
@@ -663,7 +687,7 @@ import java.sql.Types;
             building[0] = true;
             manageTab = i;
             JPanel holder = new JPanel(new BorderLayout());   
-            holder.setBorder(new EmptyBorder(10, 10, 10, 10));
+            holder.setBorder(new EmptyBorder(5, 6, 5, 6));
             holder.setBackground(Color.WHITE);
             holder.add(makers.get(i).get(), BorderLayout.CENTER);
             tabs.setComponentAt(i, holder);
@@ -674,6 +698,7 @@ import java.sql.Types;
         load.run();  
 
         JPanel page = pageWrap("Manage", "Admin tools for the whole university", tabs);
+        page.setBorder(new EmptyBorder(10, 14, 6, 14));
         page.putClientProperty("noscroll", Boolean.TRUE);
         return page;
     }
@@ -809,16 +834,85 @@ import java.sql.Types;
         return p;
     }
 
+   
     void styleTable(JTable t) {
-        t.setRowHeight(28);
-        t.setFont(FONT_NORMAL);
-        t.setGridColor(COLOR_LINE);
-        t.setSelectionBackground(new Color(0xF3, 0xD9, 0xDE));
-        t.setSelectionForeground(COLOR_TEXT);
-        t.getTableHeader().setFont(FONT_BOLD);
-        t.getTableHeader().setBackground(new Color(0xF4, 0xEE, 0xEE));
-        t.getTableHeader().setReorderingAllowed(false);
+
+    t.setRowHeight(36);
+    t.setFont(FONT_NORMAL);
+    t.setForeground(COLOR_TEXT);
+    t.setBackground(Color.WHITE);
+
+    // TABLE GRID
+    t.setShowGrid(true);
+    t.setShowHorizontalLines(true);
+    t.setShowVerticalLines(true);
+    t.setGridColor(new Color(0xD8, 0xD3, 0xD3));
+    t.setIntercellSpacing(new Dimension(0, 0));
+
+    // ROW SELECTION
+    t.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+    t.setSelectionBackground(new Color(0xF3, 0xD9, 0xDE));
+    t.setSelectionForeground(COLOR_TEXT);
+
+    // CELL SEPARATORS
+    DefaultTableCellRenderer cellRenderer =
+            new DefaultTableCellRenderer() {
+
+        @Override
+        public Component getTableCellRendererComponent(
+                JTable table,
+                Object value,
+                boolean selected,
+                boolean focused,
+                int row,
+                int column) {
+
+            Component c = super.getTableCellRendererComponent(
+                    table, value, selected, focused, row, column
+            );
+
+            if (selected) {
+                c.setBackground(new Color(0xF3, 0xD9, 0xDE));
+                c.setForeground(COLOR_TEXT);
+            } else {
+                c.setBackground(row % 2 == 0
+                        ? Color.WHITE
+                        : new Color(0xFA, 0xF8, 0xF8));
+
+                c.setForeground(COLOR_TEXT);
+            }
+
+            setBorder(new CompoundBorder(
+                    new MatteBorder(
+                            0, 0, 1, 1,
+                            new Color(0xD8, 0xD3, 0xD3)
+                    ),
+                    new EmptyBorder(5, 10, 5, 10)
+            ));
+
+            return c;
+        }
+    };
+
+    for (int i = 0; i < t.getColumnCount(); i++) {
+        t.getColumnModel().getColumn(i)
+                .setCellRenderer(cellRenderer);
     }
+
+    // TABLE HEADER
+    JTableHeader header = t.getTableHeader();
+
+    header.setFont(FONT_BOLD);
+    header.setBackground(new Color(0xF4, 0xEE, 0xEE));
+    header.setForeground(COLOR_TEXT);
+    header.setPreferredSize(new Dimension(0, 40));
+    header.setReorderingAllowed(false);
+
+    header.setBorder(new MatteBorder(
+            0, 0, 2, 0, COLOR_PRIMARY
+    ));
+}
+
 
     void info(String msg) {
         JOptionPane.showMessageDialog(this, msg, "AcadKo", JOptionPane.INFORMATION_MESSAGE);
@@ -991,7 +1085,7 @@ import java.sql.Types;
         LocalDate d = now.toLocalDate()
                 .with(TemporalAdjusters.nextOrSame(DayOfWeek.of(di + 1)));
 
-        int mins = (int) Math.round(toHours(c[4]) * 60);
+        int mins = (int) (toHours(c[4]) * 60);
 
         LocalDateTime t = d.atTime(mins / 60, mins % 60);
 
@@ -1007,7 +1101,7 @@ import java.sql.Types;
         }
     }
 
-    minutesOut[0] = bestMin;
+    minutesOut[0] = best == null ? 0 : Math.max(0, bestMin);
     return best;
 }
     String inText(long minutes) {
@@ -1030,8 +1124,67 @@ import java.sql.Types;
 }
 
 
-    void logActivity(String s) {
-        activity.add(0, s);
+    void ensureActivityTable() {
+        String sql = "CREATE TABLE IF NOT EXISTS acadko_activity_log ("
+                + "activity_id INT AUTO_INCREMENT PRIMARY KEY, "
+                + "actor_name VARCHAR(150) NOT NULL, "
+                + "action_text VARCHAR(500) NOT NULL, "
+                + "created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP"
+                + ")";
+        try (Connection conn = database.getConnection();
+             Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate(sql);
+        } catch (SQLException ex) {
+            System.err.println("Unable to prepare activity log table: " + ex.getMessage());
+        }
+    }
+
+    void loadRecentActivity() {
+        ensureActivityTable();
+        activity.clear();
+        String sql = "SELECT actor_name, action_text, created_at "
+                + "FROM acadko_activity_log ORDER BY activity_id DESC LIMIT 20";
+        try (Connection conn = database.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql);
+             ResultSet rs = stmt.executeQuery()) {
+            while (rs.next()) {
+                java.sql.Timestamp timestamp = rs.getTimestamp("created_at");
+                String when = timestamp == null ? "" :
+                        timestamp.toLocalDateTime().format(
+                                DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a"));
+                activity.add(rs.getString("action_text") + " | "
+                        + rs.getString("actor_name") + " | " + when);
+            }
+        } catch (SQLException ex) {
+            System.err.println("Unable to load recent activity: " + ex.getMessage());
+        }
+    }
+
+    void logActivity(String actionText) {
+        String actor = currentUserName == null || currentUserName.trim().isEmpty()
+                ? "Unknown admin" : currentUserName.trim();
+        ensureActivityTable();
+        String sql = "INSERT INTO acadko_activity_log (actor_name, action_text) VALUES (?, ?)";
+        try (Connection conn = database.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, actor);
+            stmt.setString(2, actionText);
+            stmt.executeUpdate();
+            activity.add(0, actionText + " | " + actor + " | "
+                    + LocalDateTime.now().format(DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a")));
+            while (activity.size() > 20) activity.remove(activity.size() - 1);
+        } catch (SQLException ex) {
+            ex.printStackTrace();
+            // Keep local feedback even if the activity log table cannot be written.
+            activity.add(0, actionText + " | " + actor + " | not saved to activity history");
+        }
+    }
+
+    String scheduleActivityDetails(String action, String[] row) {
+        if (row == null || row.length < 9) return action + " schedule";
+        return action + ": " + row[2] + " (" + row[1] + ") | "
+                + row[0] + " | " + row[3] + " " + row[4] + "-" + row[5]
+                + " | " + row[8];
     }
 
     // ====================== HOME ======================
@@ -1039,17 +1192,19 @@ import java.sql.Types;
         JPanel body = vbox();
         String title, sub;
         String term = "1st Semester, AY 2026\u20132027";
+        String fullName = currentUserName == null ? "" : currentUserName.trim().replaceAll("\\s+", " ");
+        if (fullName.isEmpty()) {
+            fullName = "User";
+        }
+        title = "Welcome, " + fullName;
 
         if (isAdmin()) {
-            title = "Admin dashboard";
             sub = term + " \u00B7 " + LocalDate.now().format(DATE_FMT);
             adminHome(body);
         } else if (isProf()) {
-            title = "Welcome, " + currentUserName;
             sub = "Information Technology \u00B7 " + term;
             profHome(body);
         } else {
-            title = "Hi, " + currentUserName.split(" ")[0];
             sub = currentUserBlock + " \u00B7 " + term;
             studentHome(body);
         }
@@ -1116,14 +1271,15 @@ import java.sql.Types;
         r1.add(c2);
         r1.add(c3);
         addRow(body, r1);
-        addRow(body, row2(announcementsCard(), pollCard()));
+
+        addRow(body, announcementsCard());
 
         if (isRep()) {
             addRow(body, repToolsCard());
         }
     }
 
-        JPanel announcementsCard() {
+    JPanel announcementsCard() {
         JPanel c = cardWithTitle("Announcements");
 
         List<String[]> list = visibleAnnouncements();
@@ -1168,119 +1324,20 @@ import java.sql.Types;
     return c;
 }
 
-    JPanel pollCard() {
-        JPanel c = cardWithTitle("Block poll \u00B7 " + currentUserBlock + (pollClosed ? "  (closed)" : ""));
-        c.add(lbl(pollQuestion, FONT_NORMAL, COLOR_TEXT));
-        c.add(Box.createVerticalStrut(8));
-        int total = 0;
-        for (int v : pollVotes) {
-            total += v;
-        }
-        for (int i = 0; i < pollOptions.length; i++) {
-            final int idx = i;
-            int pct = total == 0 ? 0 : Math.round(pollVotes[i] * 100f / total);
-            JPanel r = new JPanel(new BorderLayout());
-            r.setOpaque(false);
-            r.setAlignmentX(Component.LEFT_ALIGNMENT);
-            r.add(lbl(pollOptions[i], FONT_NORMAL, COLOR_TEXT), BorderLayout.WEST);
-            r.add(lbl(pollVotes[i] + " \u00B7 " + pct + "%", FONT_NORMAL, COLOR_TEXT_MUTED), BorderLayout.EAST);
-            r.setMaximumSize(new Dimension(Integer.MAX_VALUE, 22));
-            c.add(r);
-            JProgressBar bar = new JProgressBar(0, 100);
-            bar.setValue(pct);
-            bar.setForeground(COLOR_PRIMARY);
-            bar.setBackground(new Color(0xEE, 0xE3, 0xE5));
-            bar.setBorderPainted(false);
-            bar.setPreferredSize(new Dimension(100, 8));
-            bar.setMaximumSize(new Dimension(Integer.MAX_VALUE, 8));
-            bar.setAlignmentX(Component.LEFT_ALIGNMENT);
-            c.add(bar);
-            JButton v = btn("Vote", false);
-            v.setFont(FONT_SMALL);
-            v.setEnabled(!pollVoted && !pollClosed);
-            v.addActionListener(e -> {
-                pollVotes[idx]++;
-                pollVoted = true;
-                showPage(currentPage);
-            });
-            c.add(Box.createVerticalStrut(3));
-            c.add(v);
-            c.add(Box.createVerticalStrut(6));
-        }
-        if (isRep() && !pollClosed) {
-            JButton close = btn("Close poll", false);
-            close.addActionListener(e -> {
-                pollClosed = true;
-                coordination.add(0, "Closed the block poll");
-                showPage(currentPage);
-            });
-            c.add(close);
-        }
-        return c;
-    }
-
     JPanel repToolsCard() {
         JPanel c = cardWithTitle("Representative tools");
         JPanel btns = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         btns.setOpaque(false);
         btns.setAlignmentX(Component.LEFT_ALIGNMENT);
 
-        JButton post = btn("Post block reminder", true);
-        post.addActionListener(e -> {
-            String msg = JOptionPane.showInputDialog(this, "Reminder for " + currentUserBlock + ":", "Post block reminder", JOptionPane.PLAIN_MESSAGE);
-            if (msg == null) {
-                return;
-            }
-            msg = msg.trim();
-            if (msg.isEmpty()) {
-                warn("Reminder can't be empty.");
-                return;
-            }
-            announcements.add(0, new String[]{"Reminder: " + msg, "Block", currentUserBlock, LocalDate.now().format(DATE_FMT), "No", msg});
-            coordination.add(0, "Posted a reminder: " + msg);
-            logActivity("Block reminder posted by " + currentUserName);
-            showPage(currentPage);
-        });
-        JButton poll = btn("Create block poll", false);
-        poll.addActionListener(e -> {
-            JTextField q = new JTextField(22), o1 = new JTextField(), o2 = new JTextField(), o3 = new JTextField();
-            Object[] f = {"Question", q, "Option 1", o1, "Option 2", o2, "Option 3 (optional)", o3};
-            int r = JOptionPane.showConfirmDialog(this, f, "Create block poll", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-            if (r != JOptionPane.OK_OPTION) {
-                return;
-            }
-            if (q.getText().trim().isEmpty() || o1.getText().trim().isEmpty() || o2.getText().trim().isEmpty()) {
-                warn("Please enter a question and at least 2 options.");
-                return;
-            }
-            List<String> opts = new ArrayList<>(Arrays.asList(o1.getText().trim(), o2.getText().trim()));
-            if (!o3.getText().trim().isEmpty()) {
-                opts.add(o3.getText().trim());
-            }
-            pollQuestion = q.getText().trim();
-            pollOptions = opts.toArray(new String[0]);
-            pollVotes = new int[pollOptions.length];
-            pollVoted = false;
-            pollClosed = false;
-            coordination.add(0, "Created a new block poll");
-            showPage(currentPage);
-        });
-        JButton rep = btn("Report room or schedule issue", false);
-        rep.addActionListener(e -> navigate("Report Issue"));
-        JButton fac = btn("Faculty communication info", false);
-        fac.addActionListener(e -> navigate("Faculty Finder"));
-        btns.add(post);
-        btns.add(poll);
-        btns.add(rep);
-        btns.add(fac);
+        JButton report = btn("Report room or schedule issue", true);
+        report.addActionListener(e -> navigate("Report Issue"));
+        JButton facultyInfo = btn("Faculty communication info", false);
+        facultyInfo.addActionListener(e -> navigate("Faculty Finder"));
+
+        btns.add(report);
+        btns.add(facultyInfo);
         c.add(btns);
-        c.add(Box.createVerticalStrut(10));
-        c.add(lbl("RECENT COORDINATION", FONT_SMALL, COLOR_TEXT_MUTED));
-        c.add(Box.createVerticalStrut(4));
-        for (int i = 0; i < Math.min(4, coordination.size()); i++) {
-            c.add(lbl("\u2022 " + coordination.get(i), FONT_NORMAL, COLOR_TEXT));
-            c.add(Box.createVerticalStrut(3));
-        }
         return c;
     }
 
@@ -1371,6 +1428,7 @@ import java.sql.Types;
   }
 
     void adminHome(JPanel body) {
+        loadRecentActivity();
         Set<String> blocks = new TreeSet<>();
         for (String[] c : schedule) {
             blocks.add(c[0]);
@@ -1383,13 +1441,51 @@ import java.sql.Types;
         }
         long pending = reports.stream().filter(r -> r.target.equals("ADMIN") && (r.status.equals("Pending") || r.status.equals("Forwarded"))).count();
 
-        JPanel stats = new JPanel(new GridLayout(1, 4, 10, 0));
+        int totalSchedules = schedule.size();
+        int assignedSchedules = 0;
+        for (String[] row : schedule) {
+            if (row.length > 8 && row[8] != null
+                    && !row[8].trim().isEmpty()
+                    && !row[8].equalsIgnoreCase("Unassigned")) {
+                assignedSchedules++;
+            }
+        }
+        int unassignedSchedules = Math.max(0, totalSchedules - assignedSchedules);
+        double assignmentRate = totalSchedules == 0 ? 0.0
+                : (assignedSchedules * 100.0 / totalSchedules);
+
+        JPanel stats = new JPanel(new GridLayout(1, 5, 10, 0));
         stats.setOpaque(false);
         stats.add(statCard(String.valueOf(students), "Student accounts"));
         stats.add(statCard(String.valueOf(faculty.size()), "Faculty"));
         stats.add(statCard(String.valueOf(blocks.size()), "Active blocks"));
-        stats.add(statCard(String.valueOf(announcements.size()), "Announcements"));
+        stats.add(statCard(String.valueOf(totalSchedules), "Total schedules"));
+        stats.add(statCard(String.format(Locale.ROOT, "%.0f%%", assignmentRate),
+                "Schedules assigned"));
         addRow(body, stats);
+
+        JPanel scheduleSummary = cardWithTitle("Schedule overview");
+        scheduleSummary.add(lbl(
+                assignedSchedules + " assigned  |  " + unassignedSchedules
+                + " unassigned  |  " + totalSchedules + " total schedules",
+                FONT_NORMAL, COLOR_TEXT));
+        scheduleSummary.add(Box.createVerticalStrut(10));
+        JProgressBar assignmentProgress = new JProgressBar(0, 100);
+        assignmentProgress.setAlignmentX(Component.LEFT_ALIGNMENT);
+        assignmentProgress.setValue((int) Math.round(assignmentRate));
+        assignmentProgress.setStringPainted(true);
+        assignmentProgress.setString(String.format(Locale.ROOT, "%.1f%% assigned", assignmentRate));
+        assignmentProgress.setForeground(COLOR_PRIMARY);
+        assignmentProgress.setBackground(COLOR_LINE);
+        assignmentProgress.setPreferredSize(new Dimension(500, 22));
+        assignmentProgress.setMaximumSize(new Dimension(Integer.MAX_VALUE, 22));
+        scheduleSummary.add(assignmentProgress);
+        scheduleSummary.add(Box.createVerticalStrut(14));
+        JButton openScheduleOverview = btn("Open Schedule Management", false);
+        openScheduleOverview.setAlignmentX(Component.LEFT_ALIGNMENT);
+        openScheduleOverview.addActionListener(e -> navigate("Schedules"));
+        scheduleSummary.add(openScheduleOverview);
+        addRow(body, scheduleSummary);
 
         JPanel actions = cardWithTitle("Admin actions");
         actions.add(lbl("Schedules, faculty, users and announcements are managed here.", FONT_NORMAL, COLOR_TEXT_MUTED));
@@ -1427,11 +1523,36 @@ import java.sql.Types;
             attn.add(open);
         }
         addRow(body, row2(actions, attn));
+        
+        JPanel availability = card();
+        availability.setLayout(new BorderLayout(16, 0));
+        JPanel availabilityText = vbox();
+        availabilityText.add(lbl("Available schedules", new Font("SansSerif", Font.BOLD, 14), COLOR_TEXT));
+        availabilityText.add(Box.createVerticalStrut(6));
+        availabilityText.add(lbl("Find open time slots by block, day, professor, room, mode and duration.",
+            FONT_NORMAL, COLOR_TEXT_MUTED));
+        JButton findAvailable = btn("Find available schedules", true);
+        findAvailable.addActionListener(e -> {
+            openAvailabilityTab = true;
+            navigate("Schedules");
+        });
+        JPanel findWrap = new JPanel(new GridBagLayout());
+        findWrap.setOpaque(false);
+        findWrap.add(findAvailable);
+        availability.add(availabilityText, BorderLayout.CENTER);
+        availability.add(findWrap, BorderLayout.EAST);
+        addRow(body, availability);
+
+        addRow(body, adminWorkloadOverview());
 
         JPanel rec = cardWithTitle("Recent activity");
-        for (int i = 0; i < Math.min(5, activity.size()); i++) {
-            rec.add(lbl("\u2022 " + activity.get(i), FONT_NORMAL, COLOR_TEXT));
-            rec.add(Box.createVerticalStrut(4));
+        if (activity.isEmpty()) {
+            rec.add(lbl("No recent activity has been recorded yet.", FONT_NORMAL, COLOR_TEXT_MUTED));
+        } else {
+            for (int i = 0; i < Math.min(8, activity.size()); i++) {
+                rec.add(lbl("\u2022 " + activity.get(i), FONT_SMALL, COLOR_TEXT));
+                rec.add(Box.createVerticalStrut(5));
+            }
         }
         addRow(body, rec);
     }
@@ -1444,13 +1565,21 @@ import java.sql.Types;
     }
 
     String[] findFaculty(String name) {
-        for (String[] f : faculty) {
-            if (f[0].equals(name)) {
-                return f;
-            }
+    for (String[] f : faculty) {
+        if (f[3].equalsIgnoreCase(currentUserEmail)) {
+            return f;
         }
-        return null;
     }
+
+    // Fallback for faculty records not yet linked by email.
+    for (String[] f : faculty) {
+        if (f[0].equalsIgnoreCase(name)) {
+            return f;
+        }
+    }
+
+    return null;
+}
 
     // ====================== FACULTY WEEKLY WORKLOAD ======================
     double scheduledWeeklyHours(String professorName) {
@@ -1492,31 +1621,166 @@ import java.sql.Types;
     }
 
     boolean confirmScheduleWorkload(String[] newRow, String[] oldRow) {
-        if (newRow == null || newRow.length <= 8) return true;
-        String professor = newRow[8];
-        String[] f = findFaculty(professor);
-        if (f == null) return true;
-        double current = scheduledWeeklyHours(professor);
-        if (oldRow != null && oldRow.length > 8 && oldRow[8].equalsIgnoreCase(professor)) {
-            double oldStart = toHours(oldRow[4]), oldEnd = toHours(oldRow[5]);
-            if (oldStart >= 0 && oldEnd > oldStart) current -= oldEnd - oldStart;
+        if (newRow == null || newRow.length <= 8) return false;
+
+        double start = toHours(newRow[4]);
+        double end = toHours(newRow[5]);
+        if (start < 0 || end <= start) return false;
+
+        String selectedProfessor = newRow[8];
+        String[] selectedFaculty = findFaculty(selectedProfessor);
+        if (selectedFaculty == null) {
+            warn("The selected professor could not be matched to an existing faculty record.");
+            return false;
         }
-        double start = toHours(newRow[4]), end = toHours(newRow[5]);
-        if (start < 0 || end <= start) return true;
-        double projected = current + end - start;
-        double limit = facultyWeeklyLimit(f);
-        double remaining = limit - projected;
-        String message = "Weekly workload for Prof. " + professor + " after this class:\n"
-            + workloadHours(projected) + " / " + workloadHours(limit) + " hours\n"
-            + workloadHours(remaining) + " hours remaining.";
-        if (remaining < -0.001) {
-            message += "\n\nWARNING: This assignment exceeds the professor's weekly workload limit.";
-        } else if (remaining <= Math.max(5.0, limit * 0.20)) {
-            message += "\n\nThis professor will have limited remaining workload capacity.";
+
+        double classHours = end - start;
+        double selectedProjected = projectedFacultyHours(selectedFaculty, classHours, oldRow);
+        double selectedLimit = facultyWeeklyLimit(selectedFaculty);
+
+        if (selectedLimit <= 0) {
+            warn("Cannot assign this schedule because " + selectedProfessor
+                    + " does not have a valid weekly workload limit.");
+            return false;
         }
-        return JOptionPane.showConfirmDialog(this, message + "\n\nContinue?", "Confirm faculty workload",
-            JOptionPane.YES_NO_OPTION, remaining < -0.001 ? JOptionPane.WARNING_MESSAGE : JOptionPane.QUESTION_MESSAGE)
-            == JOptionPane.YES_OPTION;
+
+        if (selectedProjected > selectedLimit + 0.001) {
+            String[] nextFaculty = findNextEligibleFaculty(
+                    selectedProfessor, newRow, oldRow, classHours);
+
+            if (nextFaculty == null) {
+                JOptionPane.showMessageDialog(
+                        this,
+                        "Cannot assign this schedule to Prof. " + selectedProfessor + ".\n\n"
+                        + "Weekly workload after assignment: "
+                        + workloadHours(selectedProjected) + " / "
+                        + workloadHours(selectedLimit) + " hours.\n\n"
+                        + "The professor's weekly workload limit would be exceeded, and no "
+                        + "other faculty member has enough workload capacity without a schedule conflict.",
+                        "Faculty workload limit exceeded",
+                        JOptionPane.ERROR_MESSAGE
+                );
+                return false;
+            }
+
+            double nextProjected = projectedFacultyHours(nextFaculty, classHours, oldRow);
+            double nextLimit = facultyWeeklyLimit(nextFaculty);
+            String employmentType = nextFaculty[9];
+
+            int choice = JOptionPane.showConfirmDialog(
+                    this,
+                    "Cannot assign this schedule to Prof. " + selectedProfessor + ".\n"
+                    + "The weekly workload limit would be exceeded.\n\n"
+                    + "Next eligible faculty based on assignment priority:\n"
+                    + nextFaculty[0] + " (" + employmentType + ")\n"
+                    + "Projected workload: " + workloadHours(nextProjected)
+                    + " / " + workloadHours(nextLimit) + " hours.\n\n"
+                    + "Assign this schedule to " + nextFaculty[0] + " instead?",
+                    "Select next eligible faculty",
+                    JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE
+            );
+
+            if (choice != JOptionPane.YES_OPTION) return false;
+
+            // Change only the professor field in the pending row.
+            // The schedule is saved only after the admin accepts this replacement.
+            newRow[8] = nextFaculty[0];
+            return true;
+        }
+
+        double remaining = selectedLimit - selectedProjected;
+        if (remaining <= Math.max(5.0, selectedLimit * 0.20)) {
+            int choice = JOptionPane.showConfirmDialog(
+                    this,
+                    "Prof. " + selectedProfessor + " will have limited workload capacity "
+                    + "after this assignment.\n\n"
+                    + "Projected workload: " + workloadHours(selectedProjected)
+                    + " / " + workloadHours(selectedLimit) + " hours.\n"
+                    + "Remaining capacity: " + workloadHours(remaining) + " hours.\n\n"
+                    + "Assign this schedule?",
+                    "Limited faculty workload",
+                    JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE
+            );
+            return choice == JOptionPane.YES_OPTION;
+        }
+
+        return true;
+    }
+
+    double projectedFacultyHours(String[] facultyRecord, double addedHours, String[] oldRow) {
+        if (facultyRecord == null) return Double.POSITIVE_INFINITY;
+
+        String professorName = facultyRecord[0];
+        double current = scheduledWeeklyHours(professorName);
+
+        // When editing a schedule, remove its old duration before calculating the replacement.
+        if (oldRow != null && oldRow.length > 8
+                && oldRow[8].equalsIgnoreCase(professorName)) {
+            double oldStart = toHours(oldRow[4]);
+            double oldEnd = toHours(oldRow[5]);
+            if (oldStart >= 0 && oldEnd > oldStart) {
+                current -= oldEnd - oldStart;
+            }
+        }
+
+        return current + addedHours;
+    }
+
+    boolean professorHasTimeConflict(String professorName, String[] proposedRow, String[] oldRow) {
+        double proposedStart = toHours(proposedRow[4]);
+        double proposedEnd = toHours(proposedRow[5]);
+
+        for (String[] existing : schedule) {
+            if (existing == oldRow) continue;
+            if (existing.length <= 8) continue;
+            if (!existing[3].equalsIgnoreCase(proposedRow[3])) continue;
+            if (!existing[8].equalsIgnoreCase(professorName)) continue;
+
+            double existingStart = toHours(existing[4]);
+            double existingEnd = toHours(existing[5]);
+            if (proposedStart < existingEnd && existingStart < proposedEnd) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    int facultyAssignmentPriority(String[] facultyRecord) {
+        if (facultyRecord == null || facultyRecord.length <= 9) return 99;
+
+        String type = facultyRecord[9] == null
+                ? "" : facultyRecord[9].trim().toLowerCase(Locale.ROOT);
+
+        if (type.equals("part-time")) return 0;
+        if (type.equals("temporary substitute")) return 1;
+        if (type.equals("regular instructor")) return 2;
+        return 99;
+    }
+
+    String[] findNextEligibleFaculty(
+            String excludedProfessor, String[] proposedRow, String[] oldRow, double classHours) {
+
+        List<String[]> candidates = new ArrayList<>(faculty);
+        candidates.sort(Comparator.comparingInt(this::facultyAssignmentPriority));
+
+        for (String[] candidate : candidates) {
+            if (candidate == null || candidate.length <= 10) continue;
+            if (candidate[0].equalsIgnoreCase(excludedProfessor)) continue;
+
+            double limit = facultyWeeklyLimit(candidate);
+            if (limit <= 0) continue;
+
+            double projected = projectedFacultyHours(candidate, classHours, oldRow);
+            if (projected > limit + 0.001) continue;
+
+            if (professorHasTimeConflict(candidate[0], proposedRow, oldRow)) continue;
+
+            return candidate;
+        }
+
+        return null;
     }
 
     void refreshFacultyWorkloadModel(DefaultTableModel model) {
@@ -1547,34 +1811,92 @@ import java.sql.Types;
 
     JPanel adminWorkloadOverview() {
         JPanel panel = cardWithTitle("Faculty workload overview");
-        double totalLimit = 0.0, totalUsed = 0.0;
+        double totalLimit = 0.0;
+        double totalUsed = 0.0;
+        int available = 0;
+        int limited = 0;
         int atOrOver = 0;
+        int noLimit = 0;
+
         for (String[] f : faculty) {
             double limit = facultyWeeklyLimit(f);
             double used = scheduledWeeklyHours(f[0]);
-            totalLimit += limit;
-            totalUsed += used;
-            if (limit > 0 && used >= limit - 0.001) atOrOver++;
+            totalLimit += Math.max(0.0, limit);
+            totalUsed += Math.max(0.0, used);
+            String status = workloadStatus(f);
+            if ("Available".equals(status)) available++;
+            else if ("Limited availability".equals(status)) limited++;
+            else if ("At limit".equals(status) || "Over limit".equals(status)) atOrOver++;
+            else noLimit++;
         }
-        double percent = totalLimit > 0 ? (totalUsed / totalLimit) * 100.0 : 0.0;
-        panel.add(lbl(workloadHours(totalUsed) + " scheduled / " + workloadHours(totalLimit) + " total weekly hours ("
-            + workloadHours(percent) + "%)", FONT_BOLD, COLOR_TEXT));
-        panel.add(Box.createVerticalStrut(4));
-        panel.add(lbl(atOrOver + " professor(s) at or over their weekly limit", FONT_NORMAL,
-            atOrOver > 0 ? COLOR_PRIMARY : COLOR_GREEN));
-        DefaultTableModel model = new DefaultTableModel(
-            new Object[]{"Professor", "Limit (hrs)", "Scheduled (hrs)", "Remaining (hrs)", "Status"}, 0) {
-            public boolean isCellEditable(int r, int c) { return false; }
+
+        final double chartTotalLimit = totalLimit;
+        final double utilization = chartTotalLimit > 0.0 ? (totalUsed / chartTotalLimit) * 100.0 : 0.0;
+        JPanel content = new JPanel(new BorderLayout(18, 0));
+        content.setOpaque(false);
+        content.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JPanel chart = new JPanel() {
+            @Override protected void paintComponent(Graphics g) {
+                super.paintComponent(g);
+                Graphics2D g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                int size = Math.min(getWidth(), getHeight()) - 18;
+                if (size < 20) { g2.dispose(); return; }
+                int x = (getWidth() - size) / 2;
+                int y = (getHeight() - size) / 2;
+                g2.setStroke(new BasicStroke(17f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND));
+                g2.setColor(COLOR_LINE);
+                g2.drawArc(x + 9, y + 9, size - 18, size - 18, 0, 360);
+                if (chartTotalLimit > 0) {
+                    int angle = (int) Math.round(360.0 * Math.min(100.0, Math.max(0.0, utilization)) / 100.0);
+                    g2.setColor(COLOR_PRIMARY);
+                    g2.drawArc(x + 9, y + 9, size - 18, size - 18, 90, -angle);
+                }
+                String value = String.format(Locale.ROOT, "%.0f%%", utilization);
+                g2.setFont(new Font("SansSerif", Font.BOLD, 23));
+                FontMetrics fm = g2.getFontMetrics();
+                g2.setColor(COLOR_TEXT);
+                g2.drawString(value, (getWidth() - fm.stringWidth(value)) / 2,
+                    getHeight() / 2 + fm.getAscent() / 3);
+                g2.dispose();
+            }
         };
-        refreshFacultyWorkloadModel(model);
-        JTable table = new JTable(model);
-        styleTable(table);
-        table.setPreferredScrollableViewportSize(new Dimension(700, Math.min(4, Math.max(1, model.getRowCount())) * 28));
-        JScrollPane sp = new JScrollPane(table);
-        sp.setBorder(new LineBorder(COLOR_LINE));
-        panel.add(Box.createVerticalStrut(8));
-        panel.add(sp);
+        chart.setOpaque(false);
+        chart.setPreferredSize(new Dimension(150, 150));
+        chart.setMinimumSize(new Dimension(120, 120));
+        content.add(chart, BorderLayout.WEST);
+
+        JPanel details = vbox();
+        details.add(lbl("Overall weekly workload utilization", FONT_BOLD, COLOR_TEXT));
+        details.add(Box.createVerticalStrut(5));
+        details.add(lbl(workloadHours(totalUsed) + " scheduled hours out of "
+            + workloadHours(totalLimit) + " available hours", FONT_NORMAL, COLOR_TEXT_MUTED));
+        details.add(Box.createVerticalStrut(12));
+        details.add(workloadLegend(COLOR_PRIMARY, "Scheduled workload"));
+        details.add(workloadLegend(COLOR_LINE, "Remaining capacity"));
+        details.add(Box.createVerticalStrut(10));
+        details.add(lbl("Faculty availability", FONT_BOLD, COLOR_TEXT));
+        details.add(lbl(available + " Available | " + limited + " Limited | "
+            + atOrOver + " At/over limit | " + noLimit + " Limit not set", FONT_NORMAL, COLOR_TEXT_MUTED));
+        details.add(Box.createVerticalStrut(5));
+        details.add(lbl("Individual remaining hours and status are shown in Faculty Finder.",
+            FONT_SMALL, COLOR_TEXT_MUTED));
+        content.add(details, BorderLayout.CENTER);
+        panel.add(content);
         return panel;
+    }
+
+    JPanel workloadLegend(Color color, String text) {
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 7, 0));
+        row.setOpaque(false);
+        row.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JPanel swatch = new JPanel();
+        swatch.setBackground(color);
+        swatch.setPreferredSize(new Dimension(12, 12));
+        row.add(swatch);
+        row.add(lbl(text, FONT_SMALL, COLOR_TEXT_MUTED));
+        return row;
     }
 
     // ====================== MY SCHEDULE ======================
@@ -2044,7 +2366,9 @@ import java.sql.Types;
             stmt.setDate(4, due == null ? null : java.sql.Date.valueOf(due));
             stmt.setString(5, priority);
 
-            return stmt.executeUpdate() > 0;
+            boolean added = stmt.executeUpdate() > 0;
+            if (added) logActivity("Study task added");
+            return added;
 
         } catch (SQLException e) {
             e.printStackTrace();
@@ -2153,6 +2477,65 @@ import java.sql.Types;
     }
 
 
+    // Timer preferences are stored separately for each logged-in user.
+    private void ensureStudyTimerSettingsTable() throws SQLException {
+        String sql = "CREATE TABLE IF NOT EXISTS study_timer_settings ("
+                + "user_id INT NOT NULL PRIMARY KEY, "
+                + "focus_minutes INT NOT NULL DEFAULT 25, "
+                + "break_minutes INT NOT NULL DEFAULT 5, "
+                + "updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP "
+                + "ON UPDATE CURRENT_TIMESTAMP)";
+        try (Connection conn = database.getConnection();
+             Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate(sql);
+        }
+    }
+
+    private int loadFocusMinutesForCurrentUser() {
+        if (currentUserId <= 0) return 25;
+        try {
+            ensureStudyTimerSettingsTable();
+            String sql = "SELECT focus_minutes FROM study_timer_settings WHERE user_id = ?";
+            try (Connection conn = database.getConnection();
+                 PreparedStatement stmt = conn.prepareStatement(sql)) {
+                stmt.setInt(1, currentUserId);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) {
+                        int minutes = rs.getInt("focus_minutes");
+                        return Math.max(1, Math.min(180, minutes));
+                    }
+                }
+            }
+        } catch (SQLException ex) {
+            ex.printStackTrace();
+            warn("Unable to load your study timer setting. The default 25 minutes will be used.");
+        }
+        return 25;
+    }
+
+    private boolean saveFocusMinutesForCurrentUser(int minutes) {
+        if (currentUserId <= 0) {
+            warn("Please sign in again before saving your timer setting.");
+            return false;
+        }
+        String sql = "INSERT INTO study_timer_settings (user_id, focus_minutes) VALUES (?, ?) "
+                + "ON DUPLICATE KEY UPDATE focus_minutes = VALUES(focus_minutes)";
+        try {
+            ensureStudyTimerSettingsTable();
+            try (Connection conn = database.getConnection();
+                 PreparedStatement stmt = conn.prepareStatement(sql)) {
+                stmt.setInt(1, currentUserId);
+                stmt.setInt(2, minutes);
+                stmt.executeUpdate();
+                return true;
+            }
+        } catch (SQLException ex) {
+            ex.printStackTrace();
+            warn("Unable to save your study timer setting: " + ex.getMessage());
+            return false;
+        }
+    }
+
     JComponent plannerPage() {
         JPanel body = vbox();
 
@@ -2180,16 +2563,31 @@ import java.sql.Types;
         pc.add(progLbl);
 
         JPanel tc = card();
+        int savedFocusMinutes = loadFocusMinutesForCurrentUser();
+        int[] focusMinutes = {savedFocusMinutes};
         JPanel tHead = new JPanel(new BorderLayout());
         tHead.setOpaque(false);
         tHead.setAlignmentX(Component.LEFT_ALIGNMENT);
         tHead.add(lbl("Focus timer", new Font("SansSerif", Font.BOLD, 14), COLOR_TEXT), BorderLayout.WEST);
-        tHead.add(lbl("25-minute session", FONT_SMALL, COLOR_TEXT_MUTED), BorderLayout.EAST);
+        JLabel durationLabel = lbl(focusMinutes[0] + "-minute session", FONT_SMALL, COLOR_TEXT_MUTED);
+        tHead.add(durationLabel, BorderLayout.EAST);
         tHead.setMaximumSize(new Dimension(Integer.MAX_VALUE, 24));
         tc.add(tHead);
-        tc.add(Box.createVerticalStrut(2));
-        JLabel timeLbl = lbl("25:00", new Font("SansSerif", Font.BOLD, 34), COLOR_TEXT);
-        int[] secs = {25 * 60};
+        tc.add(Box.createVerticalStrut(4));
+
+        JPanel timerSettings = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        timerSettings.setOpaque(false);
+        timerSettings.setAlignmentX(Component.LEFT_ALIGNMENT);
+        timerSettings.add(lbl("Focus duration (minutes)", FONT_SMALL, COLOR_TEXT_MUTED));
+        JSpinner focusDuration = new JSpinner(new SpinnerNumberModel(focusMinutes[0], 1, 180, 1));
+        focusDuration.setPreferredSize(new Dimension(76, 28));
+        JButton saveTimerSetting = btn("Save", false);
+        timerSettings.add(focusDuration);
+        timerSettings.add(saveTimerSetting);
+        tc.add(timerSettings);
+
+        JLabel timeLbl = lbl(String.format("%02d:00", focusMinutes[0]), new Font("SansSerif", Font.BOLD, 34), COLOR_TEXT);
+        int[] secs = {focusMinutes[0] * 60};
         JButton start = btn("Start", true);
         JButton reset = btn("Reset", false);
         focusTimer = new javax.swing.Timer(1000, null);
@@ -2199,11 +2597,28 @@ import java.sql.Types;
             if (secs[0] <= 0) {
                 focusTimer.stop();
                 start.setText("Start");
-                secs[0] = 25 * 60;
-                timeLbl.setText("25:00");
-                JOptionPane.showMessageDialog(this, "Time's up! Good job. Take a 5-minute break.", "Focus timer", JOptionPane.INFORMATION_MESSAGE);
+                secs[0] = focusMinutes[0] * 60;
+                timeLbl.setText(String.format("%02d:00", focusMinutes[0]));
+                JOptionPane.showMessageDialog(this, "Time's up! Good job. Take a break.", "Focus timer", JOptionPane.INFORMATION_MESSAGE);
             }
         });
+
+        saveTimerSetting.addActionListener(e -> {
+            if (focusTimer.isRunning()) {
+                warn("Pause the timer before changing its duration.");
+                return;
+            }
+            int selectedMinutes = (Integer) focusDuration.getValue();
+            if (saveFocusMinutesForCurrentUser(selectedMinutes)) {
+                focusMinutes[0] = selectedMinutes;
+                secs[0] = selectedMinutes * 60;
+                timeLbl.setText(String.format("%02d:00", selectedMinutes));
+                durationLabel.setText(selectedMinutes + "-minute session");
+                start.setText("Start");
+                info("Your focus timer duration has been saved for your account.");
+            }
+        });
+
         start.addActionListener(e -> {
             if (focusTimer.isRunning()) {
                 focusTimer.stop();
@@ -2215,8 +2630,8 @@ import java.sql.Types;
         });
         reset.addActionListener(e -> {
             focusTimer.stop();
-            secs[0] = 25 * 60;
-            timeLbl.setText("25:00");
+            secs[0] = focusMinutes[0] * 60;
+            timeLbl.setText(String.format("%02d:00", focusMinutes[0]));
             start.setText("Start");
         });
         JPanel tRow = new JPanel(new BorderLayout());
@@ -2672,6 +3087,7 @@ import java.sql.Types;
         "INNER JOIN users u ON u.user_Id = s.user_id " +
         "LEFT JOIN blocks b ON b.block_id = s.block_id " +
         "WHERE s.user_id IS NOT NULL " +
+        "AND LOWER(u.role) = 'student representative' " + 
         "ORDER BY b.block_name, u.name";
 
     try (Connection conn = database.getConnection();
@@ -2947,11 +3363,25 @@ import java.sql.Types;
             : (availability.equals("Over limit") || availability.equals("At limit") ? COLOR_RED_BG : COLOR_YELLOW_BG);
         Color availabilityFg = availability.equals("Available") ? COLOR_GREEN
             : (availability.equals("Over limit") || availability.equals("At limit") ? COLOR_PRIMARY : COLOR_YELLOW);
-        JPanel availabilityRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-        availabilityRow.setOpaque(false);
-        availabilityRow.setAlignmentX(Component.LEFT_ALIGNMENT);
-        availabilityRow.add(badge(availability, availabilityBg, availabilityFg));
-        mid.add(availabilityRow);
+        double remainingHours = facultyRemainingHours(f);
+        String statusLabel;
+        if ("Available".equals(availability)) statusLabel = "AVAILABLE";
+        else if ("Limited availability".equals(availability)) statusLabel = "LIMITED AVAILABILITY";
+        else if ("At limit".equals(availability)) statusLabel = "AT WEEKLY LIMIT";
+        else if ("Over limit".equals(availability)) statusLabel = "OVER WEEKLY LIMIT";
+        else statusLabel = "WEEKLY LIMIT NOT SET";
+        JPanel statusBox = new JPanel(new BorderLayout(8, 0));
+        statusBox.setOpaque(true);
+        statusBox.setBackground(availabilityBg);
+        statusBox.setBorder(new CompoundBorder(new LineBorder(availabilityFg, 1, true), new EmptyBorder(6, 9, 6, 9)));
+        statusBox.add(lbl(statusLabel, new Font("SansSerif", Font.BOLD, 11), availabilityFg), BorderLayout.WEST);
+        String remainingText = remainingHours < -0.001
+            ? workloadHours(Math.abs(remainingHours)) + " hrs over"
+            : workloadHours(Math.max(0, remainingHours)) + " hrs remaining";
+        statusBox.add(lbl(remainingText, new Font("SansSerif", Font.BOLD, 11), availabilityFg), BorderLayout.EAST);
+        statusBox.setAlignmentX(Component.LEFT_ALIGNMENT);
+        statusBox.setMaximumSize(new Dimension(360, 34));
+        mid.add(statusBox);
         mid.add(Box.createVerticalStrut(5));
         JPanel bw = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
         bw.setOpaque(false);
@@ -3071,16 +3501,29 @@ import java.sql.Types;
                 m.addRow(new Object[]{f[0], subj.toString(), f[4], f[6], f[5]});
             }
         }
+        
         JTable t = new JTable(m);
         styleTable(t);
-        t.setPreferredScrollableViewportSize(new Dimension(400, Math.min(7, Math.max(1, m.getRowCount())) * 28));
+        t.setPreferredScrollableViewportSize(
+         new Dimension(400, Math.min(7, Math.max(1, m.getRowCount())) * 28)
+    );
+
         JScrollPane sp = new JScrollPane(t);
-        sp.setAlignmentX(Component.LEFT_ALIGNMENT);
         sp.setBorder(new LineBorder(COLOR_LINE));
+        
+        sp.setHorizontalScrollBarPolicy(
+        JScrollPane.HORIZONTAL_SCROLLBAR_ALWAYS
+);
+
+        sp.setVerticalScrollBarPolicy(
+        JScrollPane.VERTICAL_SCROLLBAR_ALWAYS
+);
 
         c.add(sp);
+
         return c;
-    }
+}
+
     
     // ====================== FACULTY DATABASE ======================
     
@@ -3354,6 +3797,7 @@ import java.sql.Types;
         nm.add(lbl(currentUserName, new Font("SansSerif", Font.BOLD, 15), COLOR_TEXT));
         nm.add(badge(roleLabel, COLOR_RED_BG, COLOR_PRIMARY));
         head.add(nm);
+        
         info.add(head);
         info.add(Box.createVerticalStrut(10));
         if (isStudent() || isRep()) {
@@ -3378,35 +3822,35 @@ import java.sql.Types;
             });
             info.add(edit);
         } else if (isProf()) {
-            String[] fp = findFaculty(profName);
-            info.add(infoLine("Email", fp != null ? fp[3] : currentUserEmail));
-            info.add(infoLine("Rank", fp != null ? fp[1] : ""));
-            info.add(infoLine("Department", fp != null ? fp[2] : "Information Technology"));
-            info.add(infoLine("Preferred contact", fp != null ? fp[4] : ""));
-            info.add(infoLine("Office hours", fp != null ? fp[6] : ""));
+    String[] fp = findFaculty(profName);
+
+    info.add(infoLine("Email", fp != null ? fp[3] : currentUserEmail));
+    info.add(infoLine("Rank", fp != null ? fp[1] : ""));
+    info.add(infoLine("Department", fp != null ? fp[2] : "Information Technology"));
+    info.add(infoLine("Preferred contact", fp != null ? fp[4] : ""));
+    info.add(infoLine("Office hours", fp != null ? fp[6] : ""));
+
+    info.add(Box.createVerticalStrut(8));
+
+    JButton edit = btn("Edit contact details", false);
+    edit.addActionListener(e -> {
+        JDialog dialog = new JDialog(this, "Edit Faculty Profile", true);
+        dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+        dialog.setContentPane(facultyEditCard());
+        dialog.setSize(750, 520);
+        dialog.setLocationRelativeTo(this);
+        dialog.setVisible(true);
+    });
+
+    info.add(edit);
+
         } else {
             info.add(infoLine("Email", currentUserEmail));
             info.add(infoLine("Office", "Office of the Registrar"));
         }
 
-        String[] features = {"Dashboard", "My schedule", "Study planner", "Faculty finder", "Announcements (on dashboard)",
-            "Representative coordination tools", "Faculty communication information", "Manage own faculty profile",
-            "Preferred communication method", "Schedule management", "Faculty management", "User management", "Announcement management"};
-        int[] stu = {1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0};
-        int[] rep = {1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0};
-        int[] prf = {1, 1, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0};
-        int[] adm = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
-        int[] perm = isAdmin() ? adm : isProf() ? prf : isRep() ? rep : stu;
-        JPanel roleCard = cardWithTitle("What your role can do");
-        for (int i = 0; i < features.length; i++) {
-            boolean ok = perm[i] == 1;
-            roleCard.add(lbl((ok ? "\u2713  " : "\u2013  ") + features[i], FONT_NORMAL, ok ? COLOR_GREEN : COLOR_TEXT_MUTED));
-            roleCard.add(Box.createVerticalStrut(3));
-        }
-        addRow(body, row2(info, roleCard));
-
-        // Notifications stay inside each user's Profile; there is no separate module/page.
-        addRow(body, profileNotificationsCard());
+        // Notifications occupy the right-hand profile panel; the old role-instructions card is removed.
+        addRow(body, row2(info, profileNotificationsCard()));
 
         if (isStudent() || isRep()) {
             JPanel rc = cardWithTitle(isStudent() ? "Report an issue" : "Reports");
@@ -3418,17 +3862,13 @@ import java.sql.Types;
             rc.add(b);
             addRow(body, rc);
         }
-        if (isProf()) {
-            addRow(body, facultyEditCard());
-        }
+       
         return pageWrap(isProf() ? "My Faculty Profile" : "Profile", "Your account and access", north(body));
     }
 
     JPanel profileNotificationsCard() {
         JPanel panel = cardWithTitle("Notifications");
-        JPanel heading = new JPanel(new BorderLayout());
-        heading.setOpaque(false);
-        heading.setAlignmentX(Component.LEFT_ALIGNMENT);
+        panel.setAlignmentX(Component.LEFT_ALIGNMENT);
 
         int unread = 0;
         String unreadSql = "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = FALSE";
@@ -3439,17 +3879,34 @@ import java.sql.Types;
                 if (rs.next()) unread = rs.getInt(1);
             }
         } catch (SQLException ex) {
-            panel.add(lbl("Unable to load profile notifications. Please check the notifications table.\n" +
+            panel.add(lbl("Unable to load notifications. Please check the notifications table.\n" +
                 ex.getMessage(), FONT_NORMAL, COLOR_PRIMARY));
             return panel;
         }
 
-        heading.add(lbl(unread + " unread", FONT_BOLD, unread > 0 ? COLOR_PRIMARY : COLOR_TEXT_MUTED), BorderLayout.WEST);
-        JButton refresh = btn("Refresh", false);
+        JPanel heading = new JPanel(new BorderLayout(8, 0));
+        heading.setOpaque(false);
+        heading.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JLabel unreadLabel = lbl(unread == 1 ? "1 unread notification" : unread + " unread notifications",
+                FONT_SMALL, unread > 0 ? COLOR_PRIMARY : COLOR_TEXT_MUTED);
+        heading.add(unreadLabel, BorderLayout.WEST);
+
+        // Compact burgundy refresh control instead of the old plain default button.
+        JButton refresh = new JButton("↻  Refresh");
+        refresh.setFont(FONT_SMALL);
+        refresh.setForeground(COLOR_PRIMARY);
+        refresh.setBackground(new Color(0xF8, 0xEA, 0xED));
+        refresh.setOpaque(true);
+        refresh.setFocusPainted(false);
+        refresh.setBorder(new CompoundBorder(
+                new LineBorder(new Color(0xE8, 0xC9, 0xD0), 1, true),
+                new EmptyBorder(5, 10, 5, 10)));
+        refresh.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         refresh.addActionListener(e -> showPage("Profile"));
         heading.add(refresh, BorderLayout.EAST);
+        heading.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
         panel.add(heading);
-        panel.add(Box.createVerticalStrut(8));
+        panel.add(Box.createVerticalStrut(10));
 
         String sql = "SELECT notification_id, title, message, notification_type, is_read, created_at " +
                      "FROM notifications WHERE user_id = ? ORDER BY created_at DESC, notification_id DESC LIMIT 8";
@@ -3464,23 +3921,51 @@ import java.sql.Types;
                     boolean read = rs.getBoolean("is_read");
                     String title = rs.getString("title");
                     String message = rs.getString("message");
+                    String type = rs.getString("notification_type");
                     Timestamp created = rs.getTimestamp("created_at");
                     String dateText = created == null ? "" : created.toLocalDateTime().format(
                         DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a"));
 
                     JPanel item = new JPanel();
                     item.setLayout(new BoxLayout(item, BoxLayout.Y_AXIS));
-                    item.setOpaque(false);
+                    item.setOpaque(true);
+                    item.setBackground(read ? COLOR_CARD : new Color(0xFC, 0xF5, 0xF6));
                     item.setAlignmentX(Component.LEFT_ALIGNMENT);
-                    item.add(lbl((read ? "" : "●  ") + title, FONT_BOLD, read ? COLOR_TEXT : COLOR_PRIMARY));
-                    item.add(Box.createVerticalStrut(3));
-                    item.add(lbl(message == null ? "" : message, FONT_NORMAL, COLOR_TEXT_MUTED));
-                    item.add(Box.createVerticalStrut(3));
-                    item.add(lbl(dateText + "  ·  " + rs.getString("notification_type"), FONT_SMALL, COLOR_TEXT_MUTED));
+                    item.setBorder(new CompoundBorder(
+                            new MatteBorder(0, 3, 0, 0, read ? COLOR_LINE : COLOR_PRIMARY),
+                            new EmptyBorder(9, 11, 9, 10)));
+                    item.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
+
+                    JPanel itemHead = new JPanel(new BorderLayout(8, 0));
+                    itemHead.setOpaque(false);
+                    itemHead.setAlignmentX(Component.LEFT_ALIGNMENT);
+                    JLabel titleLabel = lbl((read ? "" : "●  ") + (title == null ? "Notification" : title),
+                            FONT_BOLD, read ? COLOR_TEXT : COLOR_PRIMARY);
+                    itemHead.add(titleLabel, BorderLayout.CENTER);
+                    JLabel typeLabel = lbl(type == null ? "" : type, FONT_SMALL, COLOR_TEXT_MUTED);
+                    itemHead.add(typeLabel, BorderLayout.EAST);
+                    item.add(itemHead);
+                    item.add(Box.createVerticalStrut(4));
+                    JLabel messageLabel = lbl(message == null ? "" : message, FONT_NORMAL, COLOR_TEXT_MUTED);
+                    messageLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+                    item.add(messageLabel);
+                    item.add(Box.createVerticalStrut(5));
+
+                    JPanel footer = new JPanel(new BorderLayout());
+                    footer.setOpaque(false);
+                    footer.setAlignmentX(Component.LEFT_ALIGNMENT);
+                    footer.add(lbl(dateText, FONT_SMALL, COLOR_TEXT_MUTED), BorderLayout.WEST);
                     if (!read) {
-                        JButton markRead = btn("Mark as read", false);
-                        markRead.setFont(FONT_SMALL);
-                        markRead.setAlignmentX(Component.LEFT_ALIGNMENT);
+                        JButton markRead = new JButton("Mark as read");
+                        markRead.setFont(FONT_SMALL.deriveFont(Font.BOLD));
+                        markRead.setForeground(Color.WHITE);
+                        markRead.setBackground(COLOR_PRIMARY);
+                        markRead.setOpaque(true);
+                        markRead.setFocusPainted(false);
+                        markRead.setBorderPainted(false);
+                        markRead.setContentAreaFilled(true);
+                        markRead.setBorder(new EmptyBorder(6, 12, 6, 12));
+                        markRead.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
                         markRead.addActionListener(e -> {
                             String update = "UPDATE notifications SET is_read = TRUE WHERE notification_id = ? AND user_id = ?";
                             try (Connection c = database.getConnection();
@@ -3494,18 +3979,22 @@ import java.sql.Types;
                                 warn("Unable to mark notification as read: " + ex.getMessage());
                             }
                         });
-                        item.add(Box.createVerticalStrut(4));
-                        item.add(markRead);
+                        footer.add(markRead, BorderLayout.EAST);
                     }
+                    item.add(footer);
                     panel.add(item);
-                    panel.add(Box.createVerticalStrut(8));
+                    panel.add(Box.createVerticalStrut(7));
                 }
             }
         } catch (SQLException ex) {
             ex.printStackTrace();
             panel.add(lbl("Unable to load notifications: " + ex.getMessage(), FONT_NORMAL, COLOR_PRIMARY));
         }
-        if (count == 0) panel.add(lbl("No notifications yet.", FONT_NORMAL, COLOR_TEXT_MUTED));
+        if (count == 0) {
+            JLabel empty = lbl("You're all caught up. No notifications yet.", FONT_NORMAL, COLOR_TEXT_MUTED);
+            empty.setAlignmentX(Component.LEFT_ALIGNMENT);
+            panel.add(empty);
+        }
         return panel;
     }
 
@@ -3529,169 +4018,163 @@ import java.sql.Types;
     }
 
     // ====================== MY FACULTY PROFILE ======================
+    
     JPanel facultyEditCard() {
-        String[] me = findFaculty(profName);
-        JPanel c = card();
-        c.add(lbl("Edit faculty profile (visible in Faculty Finder)", new Font("SansSerif", Font.BOLD, 14), COLOR_TEXT));
-        c.add(Box.createVerticalStrut(10));
-        if (me == null) {
-            c.add(lbl("No faculty profile found. Please contact the Admin.", FONT_NORMAL, COLOR_TEXT_MUTED));
-            return c;
-        }
+    String[] me = findFaculty(profName);
+    JPanel c = card();
 
-        double ownScheduled = scheduledWeeklyHours(me[0]);
-        double ownLimit = facultyWeeklyLimit(me);
-        double ownRemaining = ownLimit - ownScheduled;
-        c.add(lbl("Weekly workload: " + workloadHours(ownScheduled) + " / " + workloadHours(ownLimit)
-            + " hours · " + workloadHours(ownRemaining) + " hours remaining", FONT_BOLD,
-            ownRemaining < -0.001 ? COLOR_PRIMARY : COLOR_TEXT));
-        c.add(Box.createVerticalStrut(8));
+    c.add(lbl("Edit faculty profile (visible in Faculty Finder)",
+            new Font("SansSerif", Font.BOLD, 14), COLOR_TEXT));
+    c.add(Box.createVerticalStrut(10));
 
-        JTextField fName = new JTextField(me[0]);
-        JTextField fRank = new JTextField(me[1]);
-        JTextField fDept = new JTextField(me[2]);
-        JTextField fEmail = new JTextField(me[3]);
-        JComboBox<String> fMethod = new JComboBox<>(new String[]{"Email", "MS Teams", "Messenger", "Phone", "In-person"});
-        fMethod.setEditable(true);
-        fMethod.setSelectedItem(me[4]);
-        JTextField fReply = new JTextField(me[5]);
-        JTextField fOffice = new JTextField(me[6]);
-        JTextField fLinked = new JTextField(me[7]);
-        JTextField fSocial = new JTextField(me[8]);
-        JComboBox<String> fEmployment = new JComboBox<>(new String[]{"Part-time", "Temporary Substitute", "Regular Instructor"});
-        fEmployment.setEditable(true);
-        fEmployment.setSelectedItem(me[9]);
-        JTextField fLoad = new JTextField(me[10]);
-
-        JPanel form = new JPanel(new GridLayout(0, 2, 14, 8));
-        form.setOpaque(false);
-        form.setAlignmentX(Component.LEFT_ALIGNMENT);
-        form.add(formField("Full name", fName));
-        form.add(formField("Academic rank", fRank));
-        form.add(formField("Department", fDept));
-        form.add(formField("Email", fEmail));
-        form.add(formField("Preferred communication method", fMethod));
-        form.add(formField("Typical reply time", fReply));
-        form.add(formField("Office hours", fOffice));
-        form.add(formField("LinkedIn URL", fLinked));
-        form.add(formField("Other socials / contact links", fSocial));
-        form.add(formField("Employment type", fEmployment));
-        form.add(formField("Weekly load limit (hours)", fLoad));
-        c.add(form);
-        c.add(Box.createVerticalStrut(12));
-
-        JButton save = btn("Save profile", true);
-        save.addActionListener(e -> {
-            String name = fName.getText().trim();
-            String rank = fRank.getText().trim();
-            String dept = fDept.getText().trim();
-            String email = fEmail.getText().trim();
-            String method = String.valueOf(fMethod.getSelectedItem()).trim();
-            String reply = fReply.getText().trim();
-            String office = fOffice.getText().trim();
-            String linkedin = fLinked.getText().trim();
-            String socials = fSocial.getText().trim();
-            String employment = String.valueOf(fEmployment.getSelectedItem()).trim();
-            String load = fLoad.getText().trim();
-
-            if (name.isEmpty() || rank.isEmpty() || dept.isEmpty() || office.isEmpty()) {
-                warn("Name, rank, department and office hours are required.");
-                return;
-            }
-            if (!email.matches("(?i)^[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}$")) {
-                warn("Please enter a valid email address.");
-                return;
-            }
-            java.math.BigDecimal loadValue;
-            try {
-                loadValue = new java.math.BigDecimal(load);
-                if (loadValue.compareTo(java.math.BigDecimal.ZERO) <= 0 || loadValue.compareTo(new java.math.BigDecimal("60")) > 0) {
-                    warn("Weekly load limit must be greater than 0 and no more than 60 hours.");
-                    return;
-                }
-            } catch (NumberFormatException ex) {
-                warn("Please enter a valid weekly load limit.");
-                return;
-            }
-
-            String oldName = me[0];
-            String oldEmail = me[3];
-            String[] updated = Arrays.copyOf(me, 12);
-            updated[0] = name;
-            updated[1] = rank;
-            updated[2] = dept;
-            updated[3] = email;
-            updated[4] = method;
-            updated[5] = reply;
-            updated[6] = office;
-            updated[7] = linkedin;
-            updated[8] = socials;
-            updated[9] = employment;
-            updated[10] = loadValue.toPlainString();
-
-            if (!saveOwnFacultyProfileToDatabase(updated)) {
-                return;
-            }
-
-            System.arraycopy(updated, 0, me, 0, 12);
-            for (String[] s : schedule) {
-                if (s[8].equals(oldName)) s[8] = name;
-            }
-            profName = name;
-            currentUserName = "Prof. " + name;
-            currentUserEmail = email;
-            for (String[] u : users) {
-                if (u.length > 1 && u[1].equalsIgnoreCase(oldEmail)) {
-                    u[0] = name;
-                    u[1] = email;
-                }
-            }
-            logActivity("Faculty profile updated: " + name);
-            info("Profile saved to MySQL. Faculty Finder now shows the updated details.");
-            showPage("My Faculty Profile");
-        });
-        c.add(save);
+    if (me == null) {
+        c.add(lbl("No faculty profile found. Please contact the Admin.",
+                FONT_NORMAL, COLOR_TEXT_MUTED));
         return c;
     }
 
+    double ownScheduled = scheduledWeeklyHours(me[0]);
+    double ownLimit = facultyWeeklyLimit(me);
+    double ownRemaining = ownLimit - ownScheduled;
+
+    c.add(lbl("Weekly workload: " + workloadHours(ownScheduled)
+            + " / " + workloadHours(ownLimit)
+            + " hours · " + workloadHours(ownRemaining)
+            + " hours remaining",
+            FONT_BOLD,
+            ownRemaining < -0.001 ? COLOR_PRIMARY : COLOR_TEXT));
+
+    c.add(Box.createVerticalStrut(12));
+
+    // Admin-managed information (read-only)
+    JPanel accountInfo = new JPanel(new GridLayout(0, 2, 14, 8));
+    accountInfo.setOpaque(false);
+    accountInfo.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+    accountInfo.add(formField("Full name",
+            new JLabel(me[0])));
+    accountInfo.add(formField("Academic rank",
+            new JLabel(me[1])));
+    accountInfo.add(formField("Department",
+            new JLabel(me[2])));
+    accountInfo.add(formField("Email",
+            new JLabel(me[3])));
+    accountInfo.add(formField("Employment type",
+            new JLabel(me[9])));
+    accountInfo.add(formField("Weekly load limit",
+            new JLabel(me[10] + " hours")));
+
+    c.add(accountInfo);
+    c.add(Box.createVerticalStrut(16));
+
+    // Faculty-editable information
+    c.add(lbl("Contact and Availability Information",
+            FONT_BOLD, COLOR_TEXT));
+    c.add(Box.createVerticalStrut(8));
+
+    JComboBox<String> fMethod = new JComboBox<>(
+            new String[]{"Email", "MS Teams", "Messenger", "Phone", "In-person"});
+    fMethod.setEditable(true);
+    fMethod.setSelectedItem(me[4]);
+
+    JComboBox<String> fReply = new JComboBox<>(REPLY_TIMES);
+    if (me[5] != null && !Arrays.asList(REPLY_TIMES).contains(me[5])) fReply.addItem(me[5]);
+    fReply.setSelectedItem(me[5]);
+    JTextField fOffice = new JTextField(me[6]);
+    JTextField fLinked = new JTextField(me[7]);
+    JTextField fSocial = new JTextField(me[8]);
+
+    JPanel form = new JPanel(new GridLayout(0, 2, 14, 8));
+    form.setOpaque(false);
+    form.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+    form.add(formField("Preferred communication method", fMethod));
+    form.add(formField("Typical reply time", fReply));
+    form.add(formField("Office hours", fOffice));
+    form.add(formField("LinkedIn URL", fLinked));
+    form.add(formField("Other socials / contact links", fSocial));
+
+    c.add(form);
+    c.add(Box.createVerticalStrut(12));
+
+    JButton save = btn("Save profile", true);
+
+    save.addActionListener(e -> {
+    String method = String.valueOf(fMethod.getSelectedItem()).trim();
+    String reply = fReply.getSelectedItem() == null ? "" : fReply.getSelectedItem().toString().trim();
+    String office = fOffice.getText().trim();
+    String linkedin = fLinked.getText().trim();
+    String socials = fSocial.getText().trim();
+
+    if (method.isEmpty()) {
+        warn("Please select a preferred communication method.");
+        return;
+    }
+
+    if (office.isEmpty()) {
+        warn("Please enter your office hours.");
+        return;
+    }
+
+    String[] updated = Arrays.copyOf(me, 12);
+    updated[4] = method;
+    updated[5] = reply;
+    updated[6] = office;
+    updated[7] = linkedin;
+    updated[8] = socials;
+
+    if (!saveOwnFacultyProfileToDatabase(updated)) {
+        return;
+    }
+
+    System.arraycopy(updated, 0, me, 0, 12);
+
+    logActivity("Faculty contact and availability information updated.");
+    info("Your faculty profile has been updated successfully.");
+
+    Window window = SwingUtilities.getWindowAncestor(c);
+    if (window != null) {
+        window.dispose();
+    }
+
+    showPage("My Faculty Profile");
+});
+
+    c.add(save);
+    return c;
+}
+            
+
+    
     boolean saveOwnFacultyProfileToDatabase(String[] row) {
-        String facultySql = "UPDATE faculty SET name=?, faculty_rank=?, department=?, email=?, preferred_medium=?, "
-                + "typical_reply=?, office_hours=?, linkedin=?, socials=?, employment_type=?, weekly_load_limit=? "
-                + "WHERE faculty_id=?";
-        String userSql = "UPDATE users u JOIN faculty f ON f.user_id=u.user_Id "
-                + "SET u.name=?, u.email=? WHERE f.faculty_id=?";
-        try (Connection conn = database.getConnection()) {
-            boolean oldAutoCommit = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                try (PreparedStatement pst = conn.prepareStatement(facultySql)) {
-                    for (int i = 0; i < 9; i++) pst.setString(i + 1, row[i]);
-                    pst.setString(10, row[9]);
-                    pst.setBigDecimal(11, new java.math.BigDecimal(row[10]));
-                    pst.setInt(12, Integer.parseInt(row[11]));
-                    int changed = pst.executeUpdate();
-                    if (changed != 1) throw new SQLException("Faculty profile record was not found.");
-                }
-                try (PreparedStatement pst = conn.prepareStatement(userSql)) {
-                    pst.setString(1, row[0]);
-                    pst.setString(2, row[3]);
-                    pst.setInt(3, Integer.parseInt(row[11]));
-                    pst.executeUpdate(); // Some faculty records may not have a linked user account.
-                }
-                conn.commit();
-                conn.setAutoCommit(oldAutoCommit);
-                return true;
-            } catch (Exception ex) {
-                conn.rollback();
-                conn.setAutoCommit(oldAutoCommit);
-                throw ex;
-            }
-        } catch (SQLException | NumberFormatException ex) {
-            ex.printStackTrace();
-            warn("Could not save faculty profile. Check whether the email is already used and verify the faculty table columns.\n" + ex.getMessage());
+    String sql = "UPDATE faculty SET preferred_medium=?, typical_reply=?, "
+            + "office_hours=?, linkedin=?, socials=? WHERE faculty_id=?";
+
+    try (Connection conn = database.getConnection();
+         PreparedStatement pst = conn.prepareStatement(sql)) {
+
+        pst.setString(1, row[4]);
+        pst.setString(2, row[5]);
+        pst.setString(3, row[6]);
+        pst.setString(4, row[7]);
+        pst.setString(5, row[8]);
+        pst.setInt(6, Integer.parseInt(row[11]));
+
+        int changed = pst.executeUpdate();
+
+        if (changed != 1) {
+            warn("Faculty profile was not found. Please contact the Admin.");
             return false;
         }
+
+        return true;
+
+    } catch (SQLException | NumberFormatException ex) {
+        ex.printStackTrace();
+        warn("Could not save faculty profile.\n" + ex.getMessage());
+        return false;
     }
+}
 
     JPanel formField(String label, JComponent field) {
         JPanel p = new JPanel(new BorderLayout(0, 3));
@@ -3701,44 +4184,37 @@ import java.sql.Types;
         return p;
     }
         // ====================== MESSAGES ======================
-        JComponent messagesPage() {
-            JPanel body = vbox();
+       
+    JComponent messagesPage() {
+    JPanel body = vbox();
 
-            JPanel intro = cardWithTitle("Your conversations");
-            intro.add(lbl("Choose a professor or student representative to open a separate chat.", FONT_NORMAL, COLOR_TEXT));
-            intro.add(Box.createVerticalStrut(6));
-            intro.add(lbl("Messages are saved in your MySQL messages table.", FONT_SMALL, COLOR_TEXT_MUTED));
-            addRow(body, intro);
+    JPanel conversations = cardWithTitle("Conversations");
 
-            JPanel conversations = cardWithTitle("Conversations");
-            JPanel header = new JPanel(new BorderLayout());
-            header.setOpaque(false);
-            header.add(lbl("Select a person to view the chat.", FONT_SMALL, COLOR_TEXT_MUTED), BorderLayout.WEST);
-            JButton refresh = btn("Refresh", false);
-            refresh.addActionListener(e -> loadConversationList(conversations));
-            header.add(refresh, BorderLayout.EAST);
-            conversations.add(header);
-            conversations.add(Box.createVerticalStrut(8));
-            loadConversationList(conversations);
-            addRow(body, conversations);
+    JPanel header = new JPanel(new BorderLayout());
+    header.setOpaque(false);
+    header.setAlignmentX(Component.LEFT_ALIGNMENT);
+    header.setMaximumSize(new Dimension(Integer.MAX_VALUE, 35));
+    
+    JButton refresh = btn("Refresh", false);
+    refresh.addActionListener(e -> loadConversationList(conversations));
 
-            JPanel actions = cardWithTitle("Start a conversation");
-            JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
-            buttons.setOpaque(false);
-            if (isRep()) {
-                JButton facultyButton = btn("Find Faculty", true);
-                facultyButton.addActionListener(e -> navigate("Faculty Finder"));
-                buttons.add(facultyButton);
-            } else if (isProf()) {
-                JButton repButton = btn("Find Student Representatives", true);
-                repButton.addActionListener(e -> navigate("Student Representative Finder"));
-                buttons.add(repButton);
-            }
-            actions.add(buttons);
-            addRow(body, actions);
+    header.add(refresh, BorderLayout.EAST);
+    conversations.add(header);
+    conversations.add(Box.createVerticalStrut(8));
 
-            return pageWrap("Messages", "Private conversations with faculty and student representatives", north(body));
-        }
+    loadConversationList(conversations);
+
+    JScrollPane conversationScroll = new JScrollPane(conversations);
+    conversationScroll.setBorder(null);
+    conversationScroll.setVerticalScrollBarPolicy(
+        JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+    );
+    conversationScroll.getVerticalScrollBar().setUnitIncrement(16);
+
+    addRow(body, conversations);
+
+    return pageWrap("Messages", "Your private conversations", north(body));
+}
 
         // Show one entry per person the logged-in user has exchanged messages with.
         private void loadConversationList(JPanel conversations) {
@@ -3788,7 +4264,8 @@ import java.sql.Types;
                         row.add(details, BorderLayout.CENTER);
                         row.add(open, BorderLayout.EAST);
                         row.setAlignmentX(Component.LEFT_ALIGNMENT);
-                        row.setMaximumSize(new Dimension(Integer.MAX_VALUE, row.getPreferredSize().height));
+                        row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 65));
+                        row.setPreferredSize(new Dimension(700, 65));
                         conversations.add(row);
                         conversations.add(Box.createVerticalStrut(8));
                     }
@@ -3813,8 +4290,8 @@ import java.sql.Types;
             }
 
             final JDialog chat = new JDialog(this, "Chat with " + personName, true);
-            chat.setSize(650, 600);
-            chat.setMinimumSize(new Dimension(520, 450));
+            chat.setSize(900, 600);
+            chat.setMinimumSize(new Dimension(650, 450));
             chat.setLocationRelativeTo(this);
             chat.setLayout(new BorderLayout(10, 10));
 
@@ -3831,10 +4308,13 @@ import java.sql.Types;
             chatMessages.setLayout(new BoxLayout(chatMessages, BoxLayout.Y_AXIS));
             chatMessages.setBackground(COLOR_BG);
             chatMessages.setBorder(new EmptyBorder(12, 12, 12, 12));
+            chatMessages.setAlignmentX(Component.LEFT_ALIGNMENT);
+            
             JScrollPane scroll = new JScrollPane(chatMessages);
             scroll.setBorder(null);
             scroll.getVerticalScrollBar().setUnitIncrement(16);
             chat.add(scroll, BorderLayout.CENTER);
+
 
             JTextField input = new JTextField();
             input.setFont(FONT_NORMAL);
@@ -3867,6 +4347,7 @@ import java.sql.Types;
                     pst.setInt(2, personId);
                     pst.setString(3, message);
                     pst.executeUpdate();
+                    logActivity("Message sent");
                     createMessageNotification(personId, currentUserName, message);
                     input.setText("");
                     reload.run();
@@ -3913,7 +4394,7 @@ import java.sql.Types;
                         bubble.setBackground(mine ? new Color(0xF6, 0xD5, 0xDB) : Color.WHITE);
                         bubble.setBorder(new CompoundBorder(
                             new LineBorder(COLOR_LINE, 1, true),
-                            new EmptyBorder(9, 11, 9, 11)
+                            new EmptyBorder(4, 9, 4, 9)
                         ));
                         JTextArea text = new JTextArea(message);
                         text.setEditable(false);
@@ -3922,65 +4403,27 @@ import java.sql.Types;
                         text.setOpaque(false);
                         text.setFont(FONT_NORMAL);
                         text.setForeground(COLOR_TEXT);
-                        text.setColumns(38);
-                        text.setRows(Math.min(6, Math.max(2, (message.length() / 45) + 1)));
-                        text.setMaximumSize(new Dimension(460, Integer.MAX_VALUE));
+                        text.setColumns(55);
+                        text.setRows(Math.min(6, Math.max(1, (message.length() / 55) + 1)));
+                        text.setMaximumSize(new Dimension(650, text.getPreferredSize().height));
                         bubble.add(text);
-                        bubble.add(Box.createVerticalStrut(4));
-                        bubble.add(lbl((mine ? "You" : personNameForChat(personId)) + " · " + dateText,
-                            FONT_SMALL, COLOR_TEXT_MUTED));
+                        bubble.add(Box.createVerticalStrut(1));
 
-                        if (mine) {
-                            JPanel controls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 5, 0));
-                            controls.setOpaque(false);
-                            JButton edit = btn("Edit", false);
-                            edit.setFont(FONT_SMALL);
-                            JButton delete = btn("Delete", false);
-                            delete.setFont(FONT_SMALL);
-                            edit.addActionListener(e -> {
-                                String updated = JOptionPane.showInputDialog(chat, "Edit your message:", message);
-                                if (updated == null) return;
-                                updated = updated.trim();
-                                if (updated.isEmpty()) {
-                                    warn("Message can't be empty.");
-                                    return;
-                                }
-                                final String newMessage = updated;
-                                String updateSql = "UPDATE messages SET message = ? WHERE message_id = ? AND sender_id = ?";
-                                try (Connection c = database.getConnection();
-                                     PreparedStatement p = c.prepareStatement(updateSql)) {
-                                    p.setString(1, newMessage);
-                                    p.setInt(2, messageId);
-                                    p.setInt(3, currentUserId);
-                                    p.executeUpdate();
-                                    loadChatMessages(chatMessages, personId, chat);
-                                } catch (SQLException ex) {
-                                    ex.printStackTrace();
-                                    warn("Unable to edit message: " + ex.getMessage());
-                                }
-                            });
-                            delete.addActionListener(e -> {
-                                int confirm = JOptionPane.showConfirmDialog(chat, "Delete this message?",
-                                    "Delete Message", JOptionPane.YES_NO_OPTION);
-                                if (confirm != JOptionPane.YES_OPTION) return;
-                                String deleteSql = "DELETE FROM messages WHERE message_id = ? AND sender_id = ?";
-                                try (Connection c = database.getConnection();
-                                     PreparedStatement p = c.prepareStatement(deleteSql)) {
-                                    p.setInt(1, messageId);
-                                    p.setInt(2, currentUserId);
-                                    p.executeUpdate();
-                                    loadChatMessages(chatMessages, personId, chat);
-                                } catch (SQLException ex) {
-                                    ex.printStackTrace();
-                                    warn("Unable to delete message: " + ex.getMessage());
-                                }
-                            });
-                            controls.add(edit);
-                            controls.add(delete);
-                            bubble.add(controls);
-                        }
+                        JLabel dateLabel = lbl(
+                       (mine ? "You" : personNameForChat(personId)) + " · " + dateText,
+                        FONT_SMALL,
+                        COLOR_TEXT_MUTED
+                        );
 
-                        JPanel row = new JPanel(new FlowLayout(mine ? FlowLayout.RIGHT : FlowLayout.LEFT, 0, 4));
+dateLabel.setHorizontalAlignment(SwingConstants.RIGHT);
+dateLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+dateLabel.setMaximumSize(
+    new Dimension(Integer.MAX_VALUE, dateLabel.getPreferredSize().height)
+);
+
+bubble.add(dateLabel);
+
+                        JPanel row = new JPanel(new FlowLayout(mine ? FlowLayout.RIGHT : FlowLayout.LEFT, 0, 6));
                         row.setOpaque(false);
                         row.add(bubble);
                         row.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -4092,6 +4535,58 @@ void loadReports() {
     }
 }
 
+    void stylePaletteTabs(JTabbedPane tabs) {
+        tabs.setFont(FONT_BOLD);
+        tabs.setOpaque(true);
+        tabs.setBackground(Color.WHITE);
+        tabs.setForeground(COLOR_TEXT);
+        tabs.setBorder(new EmptyBorder(2, 2, 2, 2));
+        tabs.setTabLayoutPolicy(JTabbedPane.WRAP_TAB_LAYOUT);
+        tabs.setFocusable(false);
+        tabs.setUI(new javax.swing.plaf.basic.BasicTabbedPaneUI() {
+            @Override
+            protected void installDefaults() {
+                super.installDefaults();
+                tabAreaInsets = new Insets(4, 4, 2, 4);
+                contentBorderInsets = new Insets(8, 0, 0, 0);
+            }
+
+            @Override
+            protected void paintTabBackground(Graphics g, int tabPlacement,
+                    int tabIndex, int x, int y, int w, int h, boolean isSelected) {
+                g.setColor(isSelected ? new Color(0xF0, 0xE7, 0xE8) : COLOR_BG);
+                g.fillRoundRect(x + 2, y + 1, w - 4, h - 2, 8, 8);
+            }
+
+            @Override
+            protected void paintContentBorder(Graphics g, int tabPlacement, int selectedIndex) {
+                // No default look-and-feel content border: the report tabs use a clean white surface.
+            }
+
+            @Override
+            protected void paintFocusIndicator(Graphics g, int tabPlacement, Rectangle[] rects,
+                    int tabIndex, Rectangle iconRect, Rectangle textRect, boolean isSelected) {
+                // Suppress the default blue dotted focus rectangle.
+            }
+
+            @Override
+            protected void paintTabBorder(Graphics g, int tabPlacement, int tabIndex,
+                    int x, int y, int w, int h, boolean isSelected) {
+                // Rounded tab backgrounds are sufficient; no default blue tab border.
+            }
+
+            @Override
+            protected void paintText(Graphics g, int tabPlacement, Font font,
+                    FontMetrics metrics, int tabIndex, String title,
+                    Rectangle textRect, boolean isSelected) {
+                g.setFont(FONT_BOLD);
+                g.setColor(isSelected ? COLOR_PRIMARY : COLOR_TEXT_MUTED);
+                super.paintText(g, tabPlacement, FONT_BOLD, metrics,
+                        tabIndex, title, textRect, isSelected);
+            }
+        });
+    }
+
         JComponent reportFormPage() {
         JPanel body = vbox();
         JPanel c = card();
@@ -4185,9 +4680,15 @@ void loadReports() {
         JComponent reportContent;
         if (isRep()) {
             JTabbedPane reportTabs = new JTabbedPane();
-            reportTabs.setFont(FONT_BOLD);
-            reportTabs.addTab("Submit / My Reports", north(body));
-            reportTabs.addTab("Student Requests", reportsReviewPage(false));
+            stylePaletteTabs(reportTabs);
+            JPanel submitHolder = new JPanel(new BorderLayout());
+            submitHolder.setBackground(Color.WHITE);
+            submitHolder.add(north(body), BorderLayout.NORTH);
+            JPanel requestsHolder = new JPanel(new BorderLayout());
+            requestsHolder.setBackground(Color.WHITE);
+            requestsHolder.add(reportsReviewPage(false), BorderLayout.CENTER);
+            reportTabs.addTab("Submit / My Reports", submitHolder);
+            reportTabs.addTab("Student Requests", requestsHolder);
             reportContent = reportTabs;
         } else {
             reportContent = north(body);
@@ -4203,7 +4704,7 @@ void loadReports() {
             case "Returned":
                 return badge(s, COLOR_RED_BG, COLOR_PRIMARY);
             case "Forwarded":
-                return badge(s, COLOR_BLUE_BG, COLOR_BLUE);
+                return badge(s, COLOR_YELLOW_BG, COLOR_YELLOW);
             default:
                 return badge(s, COLOR_YELLOW_BG, COLOR_YELLOW);
         }
@@ -4255,8 +4756,8 @@ void loadReports() {
                 l.setHorizontalAlignment(CENTER);
                 l.setFont(FONT_BOLD);
                 if (!sel) {
-                    l.setBackground(s.equals("Resolved") ? COLOR_GREEN_BG : s.equals("Returned") ? COLOR_RED_BG : s.equals("Forwarded") ? COLOR_BLUE_BG : COLOR_YELLOW_BG);
-                    l.setForeground(s.equals("Resolved") ? COLOR_GREEN : s.equals("Returned") ? COLOR_PRIMARY : s.equals("Forwarded") ? COLOR_BLUE : COLOR_YELLOW);
+                    l.setBackground(s.equals("Resolved") ? COLOR_GREEN_BG : s.equals("Returned") ? COLOR_RED_BG : COLOR_YELLOW_BG);
+                    l.setForeground(s.equals("Resolved") ? COLOR_GREEN : s.equals("Returned") ? COLOR_PRIMARY : COLOR_YELLOW);
                 }
                 return l;
             }
@@ -4620,57 +5121,379 @@ void loadReports() {
         }
     }
 
+    
     // ====================== USER CRUD (MYSQL) ======================
-    int insertUserToDatabase(String[] row, String password) {
-        String sql = "INSERT INTO users (name, email, password, role) VALUES (?, ?, ?, ?)";
-        try (Connection conn = database.getConnection(); PreparedStatement stmt = conn.prepareStatement(sql, PreparedStatement.RETURN_GENERATED_KEYS)) {
-            stmt.setString(1, row[0]); stmt.setString(2, row[1]); stmt.setString(3, password);
-            stmt.setString(4, roleToDatabase(row[2]));
-            if (stmt.executeUpdate() != 1) { warn("Account was not created."); return -1; }
-            try (ResultSet keys = stmt.getGeneratedKeys()) { if (keys.next()) return keys.getInt(1); }
-            warn("Account was created, but MySQL did not return its ID. Refresh the account list.");
-        } catch (SQLException ex) {
-            ex.printStackTrace();
-            warn("Could not create account. The email may already exist or the role may be invalid.\n" + ex.getMessage());
+
+    int getBlockId(Connection conn, String blockName) throws SQLException {
+    String sql = "SELECT block_id FROM blocks WHERE block_name = ?";
+    try (PreparedStatement pst = conn.prepareStatement(sql)) {
+        pst.setString(1, blockName);
+        try (ResultSet rs = pst.executeQuery()) {
+            if (rs.next()) {
+                return rs.getInt("block_id");
+            }
         }
+    }
+    throw new SQLException("Selected block was not found: " + blockName);
+}
+
+    boolean isStudentRole(String role) {
+    return role.equalsIgnoreCase("Student")
+            || role.equalsIgnoreCase("Student Representative");
+}
+
+    int insertUserToDatabase(String[] row, String password) {
+    String userSql =
+            "INSERT INTO users (name, email, password, role) VALUES (?, ?, ?, ?)";
+
+    try (Connection conn = database.getConnection()) {
+        boolean previousAutoCommit = conn.getAutoCommit();
+        conn.setAutoCommit(false);
+
+        try {
+            int newUserId;
+
+            try (PreparedStatement pst = conn.prepareStatement(
+                    userSql, Statement.RETURN_GENERATED_KEYS)) {
+
+                pst.setString(1, row[0]);
+                pst.setString(2, row[1]);
+                pst.setString(3, password);
+                pst.setString(4, roleToDatabase(row[2]));
+
+                pst.executeUpdate();
+
+                try (ResultSet keys = pst.getGeneratedKeys()) {
+                    if (!keys.next()) {
+                        throw new SQLException("MySQL did not return the new user ID.");
+                    }
+                    newUserId = keys.getInt(1);
+                }
+            }
+
+            if (isStudentRole(row[2])) {
+                if (row[3].trim().isEmpty() || row[4].trim().isEmpty()) {
+                    throw new SQLException("Student ID and Block / Section are required.");
+                }
+
+                int blockId = getBlockId(conn, row[4]);
+
+                String findStudent =
+                        "SELECT user_id FROM students WHERE student_id = ? FOR UPDATE";
+
+                boolean studentExists = false;
+
+                try (PreparedStatement pst = conn.prepareStatement(findStudent)) {
+                    pst.setString(1, row[3]);
+
+                    try (ResultSet rs = pst.executeQuery()) {
+                        if (rs.next()) {
+                            studentExists = true;
+
+                            if (rs.getObject("user_id") != null) {
+                                throw new SQLException(
+                                        "This Student ID is already linked to another account.");
+                            }
+                        }
+                    }
+                }
+
+                if (studentExists) {
+                    String linkSql =
+                            "UPDATE students SET user_id = ?, name = ?, block_id = ? "
+                            + "WHERE student_id = ? AND user_id IS NULL";
+
+                    try (PreparedStatement pst = conn.prepareStatement(linkSql)) {
+                        pst.setInt(1, newUserId);
+                        pst.setString(2, row[0]);
+                        pst.setInt(3, blockId);
+                        pst.setString(4, row[3]);
+
+                        if (pst.executeUpdate() != 1) {
+                            throw new SQLException("Could not link the existing student record.");
+                        }
+                    }
+                } else {
+                    String insertStudent =
+                            "INSERT INTO students "
+                            + "(student_id, user_id, name, pup_email, block_id) "
+                            + "VALUES (?, ?, ?, NULL, ?)";
+
+                    try (PreparedStatement pst = conn.prepareStatement(insertStudent)) {
+                        pst.setString(1, row[3]);
+                        pst.setInt(2, newUserId);
+                        pst.setString(3, row[0]);
+                        pst.setInt(4, blockId);
+                        pst.executeUpdate();
+                    }
+                }
+            }
+
+            conn.commit();
+            conn.setAutoCommit(previousAutoCommit);
+            return newUserId;
+
+        } catch (SQLException ex) {
+            conn.rollback();
+            conn.setAutoCommit(previousAutoCommit);
+            throw ex;
+        }
+
+    } catch (SQLException ex) {
+        ex.printStackTrace();
+        warn("Could not create account. Check the email, Student ID, and Block / Section.\n"
+                + ex.getMessage());
         return -1;
     }
+}
 
     boolean updateUserInDatabase(String[] row) {
-        String sql = "UPDATE users SET name=?, email=?, role=? WHERE user_Id=?";
-        try (Connection conn = database.getConnection(); PreparedStatement stmt = conn.prepareStatement(sql)) {
-            stmt.setString(1, row[0]); stmt.setString(2, row[1]); stmt.setString(3, roleToDatabase(row[2]));
-            stmt.setInt(4, Integer.parseInt(row[6]));
-            conn.setAutoCommit(false);
-            if (stmt.executeUpdate() == 0) { conn.rollback(); warn("Account was not found or no changes were saved. Refresh and try again."); return false; }
-            try (PreparedStatement syncStudent = conn.prepareStatement("UPDATE students SET name=? WHERE user_id=?")) {
-                syncStudent.setString(1, row[0]); syncStudent.setInt(2, Integer.parseInt(row[6])); syncStudent.executeUpdate();
+    String userSql =
+            "UPDATE users SET name = ?, email = ?, role = ? WHERE user_Id = ?";
+
+    try (Connection conn = database.getConnection()) {
+        boolean previousAutoCommit = conn.getAutoCommit();
+        conn.setAutoCommit(false);
+
+        try {
+            int userId = Integer.parseInt(row[6]);
+
+            try (PreparedStatement pst = conn.prepareStatement(userSql)) {
+                pst.setString(1, row[0]);
+                pst.setString(2, row[1]);
+                pst.setString(3, roleToDatabase(row[2]));
+                pst.setInt(4, userId);
+
+                if (pst.executeUpdate() == 0) {
+                    throw new SQLException("Account was not found. Refresh and try again.");
+                }
             }
-            try (PreparedStatement syncFaculty = conn.prepareStatement("UPDATE faculty SET name=?, email=? WHERE user_id=?")) {
-                syncFaculty.setString(1, row[0]); syncFaculty.setString(2, row[1]); syncFaculty.setInt(3, Integer.parseInt(row[6])); syncFaculty.executeUpdate();
+
+            // Keep any existing linked student name synchronized.
+            if (isStudentRole(row[2])) {
+                if (row[3].trim().isEmpty() || row[4].trim().isEmpty()) {
+                    throw new SQLException("Student ID and Block / Section are required.");
+                }
+
+                int blockId = getBlockId(conn, row[4]);
+
+                String currentStudentId = null;
+
+                String findCurrent =
+                        "SELECT student_id FROM students WHERE user_id = ? FOR UPDATE";
+
+                try (PreparedStatement pst = conn.prepareStatement(findCurrent)) {
+                    pst.setInt(1, userId);
+
+                    try (ResultSet rs = pst.executeQuery()) {
+                        if (rs.next()) {
+                            currentStudentId = rs.getString("student_id");
+                        }
+                    }
+                }
+
+                // Check whether the requested Student ID belongs to another record.
+                String findTarget =
+                        "SELECT user_id FROM students WHERE student_id = ? FOR UPDATE";
+
+                boolean targetExists = false;
+                Integer targetUserId = null;
+
+                try (PreparedStatement pst = conn.prepareStatement(findTarget)) {
+                    pst.setString(1, row[3]);
+
+                    try (ResultSet rs = pst.executeQuery()) {
+                        if (rs.next()) {
+                            targetExists = true;
+                            Object linkedId = rs.getObject("user_id");
+
+                            if (linkedId != null) {
+                                targetUserId = rs.getInt("user_id");
+                            }
+                        }
+                    }
+                }
+
+                if (targetUserId != null && targetUserId != userId) {
+                    throw new SQLException(
+                            "This Student ID is already linked to another account.");
+                }
+
+                if (currentStudentId != null
+                        && currentStudentId.equals(row[3])) {
+
+                    String updateStudent =
+                            "UPDATE students SET name = ?, block_id = ? "
+                            + "WHERE user_id = ?";
+
+                    try (PreparedStatement pst = conn.prepareStatement(updateStudent)) {
+                        pst.setString(1, row[0]);
+                        pst.setInt(2, blockId);
+                        pst.setInt(3, userId);
+                        pst.executeUpdate();
+                    }
+
+                } else {
+                    // Release the account's previous student record, if any.
+                    if (currentStudentId != null) {
+                        String unlink =
+                                "UPDATE students SET user_id = NULL WHERE user_id = ?";
+
+                        try (PreparedStatement pst = conn.prepareStatement(unlink)) {
+                            pst.setInt(1, userId);
+                            pst.executeUpdate();
+                        }
+                    }
+
+                    if (targetExists) {
+                        String link =
+                                "UPDATE students SET user_id = ?, name = ?, block_id = ? "
+                                + "WHERE student_id = ? AND user_id IS NULL";
+
+                        try (PreparedStatement pst = conn.prepareStatement(link)) {
+                            pst.setInt(1, userId);
+                            pst.setString(2, row[0]);
+                            pst.setInt(3, blockId);
+                            pst.setString(4, row[3]);
+
+                            if (pst.executeUpdate() != 1) {
+                                throw new SQLException("Could not link the selected student record.");
+                            }
+                        }
+                    } else {
+                        String insertStudent =
+                                "INSERT INTO students "
+                                + "(student_id, user_id, name, pup_email, block_id) "
+                                + "VALUES (?, ?, ?, NULL, ?)";
+
+                        try (PreparedStatement pst = conn.prepareStatement(insertStudent)) {
+                            pst.setString(1, row[3]);
+                            pst.setInt(2, userId);
+                            pst.setString(3, row[0]);
+                            pst.setInt(4, blockId);
+                            pst.executeUpdate();
+                        }
+                    }
+                }
             }
+            
+                else {
+                // Unlink the student record if the account is no longer a student.
+                String unlinkStudent =
+                        "UPDATE students SET user_id = NULL WHERE user_id = ?";
+
+                try (PreparedStatement pst = conn.prepareStatement(unlinkStudent)) {
+                    pst.setInt(1, userId);
+                    pst.executeUpdate();
+                }
+            }
+                
+            // Keep any linked faculty profile synchronized, as before.
+            try (PreparedStatement pst = conn.prepareStatement(
+                    "UPDATE faculty SET name = ?, email = ? WHERE user_id = ?")) {
+                pst.setString(1, row[0]);
+                pst.setString(2, row[1]);
+                pst.setInt(3, userId);
+                pst.executeUpdate();
+            }
+
             conn.commit();
+            conn.setAutoCommit(previousAutoCommit);
             return true;
+
         } catch (SQLException | NumberFormatException ex) {
-            ex.printStackTrace();
-            warn("Could not update account. Check for duplicate email or invalid role.\n" + ex.getMessage());
-            return false;
+            conn.rollback();
+            conn.setAutoCommit(previousAutoCommit);
+            throw ex;
         }
+
+    } catch (SQLException | NumberFormatException ex) {
+        ex.printStackTrace();
+        warn("Could not update account. Check the email, Student ID, and Block / Section.\n"
+                + ex.getMessage());
+        return false;
     }
+}
 
     boolean deleteUserFromDatabase(String[] row) {
-        if (row[1].equalsIgnoreCase(currentUserEmail)) { warn("You cannot delete the account currently logged in."); return false; }
-        String sql = "DELETE FROM users WHERE user_Id=?";
-        try (Connection conn = database.getConnection(); PreparedStatement stmt = conn.prepareStatement(sql)) {
-            stmt.setInt(1, Integer.parseInt(row[6]));
-            if (stmt.executeUpdate() == 0) { warn("Account was not found in MySQL. Refresh and try again."); return false; }
-            return true;
-        } catch (SQLException | NumberFormatException ex) {
-            ex.printStackTrace();
-            warn("Could not delete account. It may still be linked to reports, messages, student or faculty records.\n" + ex.getMessage());
-            return false;
-        }
+    if (row[1].equalsIgnoreCase(currentUserEmail)) {
+        warn("You cannot delete the account currently logged in.");
+        return false;
     }
+
+    String checkSql =
+            "SELECT "
+            + "(SELECT COUNT(*) FROM messages WHERE sender_id = ? OR receiver_id = ?) AS message_count, "
+            + "(SELECT COUNT(*) FROM reports WHERE user_id = ?) AS report_count, "
+            + "(SELECT COUNT(*) FROM announcements WHERE user_id = ?) AS announcement_count, "
+            + "(SELECT COUNT(*) FROM study_tasks WHERE user_id = ?) AS task_count";
+
+    try (Connection conn = database.getConnection()) {
+        int userId = Integer.parseInt(row[6]);
+
+        try (PreparedStatement check = conn.prepareStatement(checkSql)) {
+            check.setInt(1, userId);
+            check.setInt(2, userId);
+            check.setInt(3, userId);
+            check.setInt(4, userId);
+            check.setInt(5, userId);
+
+            try (ResultSet rs = check.executeQuery()) {
+                if (rs.next()) {
+                    if (rs.getInt("message_count") > 0
+                            || rs.getInt("report_count") > 0
+                            || rs.getInt("announcement_count") > 0
+                            || rs.getInt("task_count") > 0) {
+
+                        warn("This account has linked messages, reports, announcements, "
+                                + "or study tasks. It cannot be deleted safely.");
+                        return false;
+                    }
+                }
+            }
+        }
+
+        conn.setAutoCommit(false);
+
+        try {
+            // Remove the linked student profile before deleting the account.
+            try (PreparedStatement pst = conn.prepareStatement(
+                    "DELETE FROM students WHERE user_id = ?")) {
+                pst.setInt(1, userId);
+                pst.executeUpdate();
+            }
+
+            try (PreparedStatement pst = conn.prepareStatement(
+                    "DELETE FROM faculty WHERE user_id = ?")) {
+                pst.setInt(1, userId);
+                pst.executeUpdate();
+            }
+
+            try (PreparedStatement pst = conn.prepareStatement(
+                    "DELETE FROM users WHERE user_Id = ?")) {
+                pst.setInt(1, userId);
+
+                if (pst.executeUpdate() == 0) {
+                    throw new SQLException("Account was not found. Refresh and try again.");
+                }
+            }
+
+            conn.commit();
+            return true;
+
+        } catch (SQLException ex) {
+            conn.rollback();
+            throw ex;
+        }
+
+    } catch (SQLException | NumberFormatException ex) {
+        ex.printStackTrace();
+        warn("Could not delete account. It may still be linked to other records.\n"
+                + ex.getMessage());
+        return false;
+    }
+}
+
 
     String roleToDatabase(String role) {
         String normalized = normalizeRole(role);
@@ -4681,94 +5504,397 @@ void loadReports() {
         return normalized.toLowerCase(Locale.ROOT);
     }
 
+    // ====================== MANAGEMENT OVERVIEW CARDS ======================
+    JPanel managementStatsPanel(String noun, List<String[]> data) {
+        String[] labels;
+        String[] values;
+
+        if ("class".equals(noun)) {
+            Set<String> blocks = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            int assigned = 0, unassigned = 0;
+            for (String[] row : data) {
+                if (row.length > 0 && !row[0].trim().isEmpty()) blocks.add(row[0].trim());
+                if (row.length > 8 && !row[8].trim().isEmpty()) assigned++;
+                else unassigned++;
+            }
+            labels = new String[]{"Total classes", "Blocks / sections", "Assigned", "Unassigned"};
+            values = new String[]{"" + data.size(), "" + blocks.size(), "" + assigned, "" + unassigned};
+        } else if ("professor".equals(noun)) {
+            int within = 0, full = 0, over = 0;
+            for (String[] f : data) {
+                double limit = facultyWeeklyLimit(f), used = scheduledWeeklyHours(f[0]);
+                if (used > limit + 0.001) over++;
+                else if (Math.abs(used - limit) <= 0.001) full++;
+                else within++;
+            }
+            labels = new String[]{"Total faculty", "Within limit", "Fully loaded", "Overloaded"};
+            values = new String[]{"" + data.size(), "" + within, "" + full, "" + over};
+        } else if ("user".equals(noun)) {
+            int students = 0, reps = 0, other = 0;
+            for (String[] u : data) {
+                String role = u.length > 2 ? normalizeRole(u[2]) : "";
+                if ("STUDENT".equals(role)) students++;
+                else if ("STUDENT REPRESENTATIVE".equals(role)) reps++;
+                else other++;
+            }
+            labels = new String[]{"Total users", "Students", "Student reps", "Other accounts"};
+            values = new String[]{"" + data.size(), "" + students, "" + reps, "" + other};
+        } else {
+            int pinned = 0, block = 0, general = 0;
+            for (String[] a : data) {
+                if (a.length > 4 && "Yes".equalsIgnoreCase(a[4])) pinned++;
+                if (a.length > 2 && a[2] != null
+                        && !a[2].equalsIgnoreCase("Everyone")
+                        && !a[2].equalsIgnoreCase("All students")) block++;
+                else general++;
+            }
+            labels = new String[]{"Total announcements", "Pinned", "Block audience", "General audience"};
+            values = new String[]{"" + data.size(), "" + pinned, "" + block, "" + general};
+        }
+
+        JPanel panel = new JPanel(new GridLayout(1, 4, 8, 0));
+        panel.setOpaque(false);
+        for (int i = 0; i < 4; i++) {
+            JPanel c = new JPanel();
+            c.setLayout(new BoxLayout(c, BoxLayout.Y_AXIS));
+            c.setBackground(COLOR_CARD);
+            c.setBorder(new CompoundBorder(new LineBorder(COLOR_LINE, 1, true),
+                    new EmptyBorder(8, 12, 8, 12)));
+            c.add(lbl(values[i], new Font("SansSerif", Font.BOLD, 21), COLOR_TEXT));
+            c.add(Box.createVerticalStrut(2));
+            c.add(lbl(labels[i], FONT_SMALL, COLOR_TEXT_MUTED));
+            panel.add(c);
+        }
+        return panel;
+    }
+
     // ====================== ADMIN CRUD PAGES ======================
     JComponent crudPage(String title, String sub, String[] cols, List<String[]> data, String[][] opts, boolean[] req,
             BiFunction<String[], String[], String> validator, Predicate<String[]> protect, String noun) {
-        String[] tableCols = noun.equals("user")
-                ? new String[]{"Name", "Email", "Role", "Student ID", "Block/Section"}
-                : cols;
-        DefaultTableModel model = new DefaultTableModel(tableCols, 0) {
-            public boolean isCellEditable(int r, int c) {
-                return false;
-            }
-        };
-        DefaultTableModel workloadModel = new DefaultTableModel(
-            new Object[]{"Professor", "Limit (hrs)", "Scheduled (hrs)", "Remaining (hrs)", "Status"}, 0) {
-            public boolean isCellEditable(int r, int c) { return false; }
-        };
-        Runnable refresh = () -> {
-            model.setRowCount(0);
-            for (String[] r : data) {
-                // Show the linked Student ID in User Management; keep internal IDs hidden.
-                model.addRow(Arrays.copyOf(r, tableCols.length));
-            }
-            if (noun.equals("professor") || noun.equals("class")) {
-                refreshFacultyWorkloadModel(workloadModel);
-            }
-        };
-        refresh.run();
+        String[] tableCols;
 
-        JTable table = new JTable(model);
-        styleTable(table);
-        table.setAutoResizeMode(JTable.AUTO_RESIZE_SUBSEQUENT_COLUMNS);
+        if (noun.equals("user")) {
+          tableCols = new String[]{
+          "Name", "Email", "Role", "Student ID", "Block/Section"
+        };
+        } else if (noun.equals("professor")) {
+    tableCols = new String[]{
+        "Professor", "Rank", "Department", "Email", "Preferred Contact",
+        "Typical Reply", "Office Hours", "Employment Type", "Weekly Limit (hrs)",
+        "Scheduled (hrs)", "Remaining (hrs)", "Workload Status"
+    };
+} else {
+    tableCols = cols;
+}
+        DefaultTableModel model = new DefaultTableModel(tableCols, 0) {
+    @Override
+    public boolean isCellEditable(int r, int c) {
+        return false;
+    }
+};
+        
+        JTextField searchField = new JTextField(22);
+        List<String[]> visibleRows = new ArrayList<>();
+        // Dropdown filters shown next to the search box: label -> (column index, dropdown).
+        Map<String, Map.Entry<Integer, JComboBox<String>>> filters = new LinkedHashMap<>();
+        BiConsumer<String, Integer> addFilter = (label, column) -> {
+            Set<String> options = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            if (label.equals("Block")) options.addAll(Arrays.asList(loadBlockNamesFromDatabase()));
+            for (String[] row : data) if (row[column] != null) options.add(row[column].trim());
+            options.remove("");
+            JComboBox<String> box = new JComboBox<>();
+            box.addItem("All " + label.toLowerCase(Locale.ROOT) + "s");
+            for (String option : options) box.addItem(option);
+            box.setPreferredSize(new Dimension(170, 32));
+            filters.put(label, new AbstractMap.SimpleEntry<>(column, box));
+        };
+        if (noun.equals("class")) addFilter.accept("Block", 0);
+        if (noun.equals("user")) {
+            addFilter.accept("Block", 4);
+            addFilter.accept("Role", 2);
+        }
+        if (noun.equals("professor")) addFilter.accept("Department", 2);
+        JPanel statsPanel = managementStatsPanel(noun, data);
+
+    
+    Runnable refresh = () -> {
+    model.setRowCount(0);
+    visibleRows.clear();
+    statsPanel.removeAll();
+    JPanel updatedStats = managementStatsPanel(noun, data);
+    for (Component component : updatedStats.getComponents()) {
+        statsPanel.add(component);
+    }
+    statsPanel.revalidate();
+    statsPanel.repaint();
+
+    String keyword = searchField.getText().trim().toLowerCase(Locale.ROOT);
+
+    List<String[]> rows = new ArrayList<>(data);
+    if (noun.equals("class")) {
+        // Group by block, then Monday to Sunday, then earliest class first.
+        rows.sort(Comparator.comparing((String[] c) -> c[0], String.CASE_INSENSITIVE_ORDER)
+                .thenComparingInt(c -> dayIndex(c[3]))
+                .thenComparingDouble(c -> toHours(c[4])));
+    }
+
+    rowLoop:
+    for (String[] r : rows) {
+        for (Map.Entry<Integer, JComboBox<String>> f : filters.values()) {
+            if (f.getValue().getSelectedIndex() > 0 && (r[f.getKey()] == null
+                    || !r[f.getKey()].trim().equalsIgnoreCase(String.valueOf(f.getValue().getSelectedItem())))) {
+                continue rowLoop;
+            }
+        }
+        if (!keyword.isEmpty()) {
+            int searchableLength = r.length;
+            if (("class".equals(noun) && r.length > 9)
+                    || ("professor".equals(noun) && r.length > 11)
+                    || ("user".equals(noun) && r.length > 6)
+                    || ("announcement".equals(noun) && r.length > 6)) {
+                searchableLength--;
+            }
+            String searchable = String.join(" ",
+                    Arrays.copyOf(r, searchableLength)).toLowerCase(Locale.ROOT);
+            if (!searchable.contains(keyword)) continue;
+        }
+
+        // Keep internal IDs hidden.
+        visibleRows.add(r);
+
+        if (noun.equals("professor")) {
+            double limit = facultyWeeklyLimit(r);
+            double used = scheduledWeeklyHours(r[0]);
+            double remaining = limit - used;
+
+            model.addRow(new Object[]{
+                r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[9],
+                workloadHours(limit), workloadHours(used),
+                workloadHours(remaining), workloadStatus(r)
+            });
+        } else {
+            model.addRow(Arrays.copyOf(r, tableCols.length));
+        }
+    }
+};
+
+refresh.run();
+for (Map.Entry<Integer, JComboBox<String>> f : filters.values()) {
+    f.getValue().addActionListener(e -> refresh.run());
+}
+
+searchField.setToolTipText("Search by any visible field");
+searchField.getDocument().addDocumentListener(
+    new javax.swing.event.DocumentListener() {
+        @Override public void insertUpdate(javax.swing.event.DocumentEvent e) { refresh.run(); }
+        @Override public void removeUpdate(javax.swing.event.DocumentEvent e) { refresh.run(); }
+        @Override public void changedUpdate(javax.swing.event.DocumentEvent e) { refresh.run(); }
+    }
+);
+
+            
+     JTable table = new JTable(model);
+     styleTable(table);
+
+// Compact table appearance
+table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+table.setRowHeight(28);
+table.setFillsViewportHeight(true);
+
+table.setShowHorizontalLines(true);
+table.setShowVerticalLines(true);
+table.setGridColor(new Color(0xD8, 0xD3, 0xD3));
+table.setIntercellSpacing(new Dimension(1, 1));
+
+// Header
+table.getTableHeader().setResizingAllowed(true);
+table.getTableHeader().setReorderingAllowed(false);
+table.getTableHeader().setPreferredSize(
+        new Dimension(0, 34)
+);
+
+// COMPACT FACULTY MANAGEMENT COLUMN WIDTHS
+if (noun.equals("professor")) {
+    // Keep all key faculty information visible through horizontal scrolling.
+    int[] widths = {210, 150, 160, 220, 150, 130, 150, 170, 125, 125, 125, 155};
+    for (int i = 0; i < widths.length; i++) {
+        TableColumn column = table.getColumnModel().getColumn(i);
+        column.setPreferredWidth(widths[i]);
+        column.setMinWidth(widths[i]);
+    }
+}
+
+// SCHEDULE MANAGEMENT COLUMN WIDTHS
+if (noun.equals("class")) {
+
+    int[] widths = {
+        110, 110, 180, 100, 110,
+        110, 100, 150, 280
+    };
+
+    for (int i = 0; i < widths.length; i++) {
+
+        TableColumn column =
+                table.getColumnModel().getColumn(i);
+
+        column.setPreferredWidth(widths[i]);
+        column.setMinWidth(widths[i]);
+    }
+}
+
+// USER MANAGEMENT COLUMN WIDTHS
+if (noun.equals("user")) {
+
+    int[] widths = {
+        260, // Name
+        280, // Email
+        150, // Role
+        180, // Student ID
+        220  // Block / Section
+    };
+
+    for (int i = 0; i < widths.length; i++) {
+
+        TableColumn column =
+                table.getColumnModel().getColumn(i);
+
+        column.setPreferredWidth(widths[i]);
+        column.setMinWidth(widths[i]);
+    }
+}
+
+// ANNOUNCEMENT MANAGEMENT COLUMN WIDTHS
+if (noun.equals("announcement")) {
+
+    int[] widths = {
+        200, 120, 150, 110, 80, 400
+    };
+
+    for (int i = 0; i < widths.length; i++) {
+
+        TableColumn column =
+                table.getColumnModel().getColumn(i);
+
+        column.setPreferredWidth(widths[i]);
+        column.setMinWidth(widths[i]);
+    }
+}
+
 
         JButton add = btn("+ Add " + noun, true);
         JButton edit = btn("Edit", false);
         JButton del = btn("Delete", false);
+        JButton details = btn("View Details", false);
         del.setForeground(COLOR_PRIMARY);
 
-        add.addActionListener(e -> {
-            String[] r = rowDialog("Add " + noun, cols, opts, req, null, validator);
-            if (r == null) {
+        details.addActionListener(e -> {
+            int selected = table.getSelectedRow();
+            if (selected < 0) {
+                warn("Please select a professor to view.");
                 return;
             }
-            if (noun.equals("class") && !confirmScheduleWorkload(r, null)) return;
-            if (noun.equals("class")) {
-                int newId = insertScheduleToDatabase(r);
-                if (newId < 0) return;
-                r = Arrays.copyOf(r, 10);
-                r[9] = String.valueOf(newId);
-            } else if (noun.equals("professor")) {
-                int newId = insertFacultyToDatabase(r);
-                if (newId < 0) return;
-                r = Arrays.copyOf(r, 12);
-                r[11] = String.valueOf(newId);
-            } else if (noun.equals("user")) {
-                JPasswordField pf = new JPasswordField(18);
-                int pwResult = JOptionPane.showConfirmDialog(this, pf, "Set initial account password", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-                if (pwResult != JOptionPane.OK_OPTION) return;
-                String password = new String(pf.getPassword());
-                if (password.trim().length() < 4) { warn("Initial password must be at least 4 characters."); return; }
-                int newUserId = insertUserToDatabase(r, password);
-                if (newUserId < 0) return;
-                r = Arrays.copyOf(r, 7);
-                r[3] = "";       // No student is linked automatically to a new account.
-                r[4] = "—";       // Block/Section comes from the linked student record.
-                r[5] = "Active";
-                r[6] = String.valueOf(newUserId);
-            } else if (noun.equals("announcement")) {
-                int newId = insertAnnouncementToDatabase(r);
-                if (newId < 0) return;
-
-                r = Arrays.copyOf(r, 7);
-                r[6] = String.valueOf(newId);
-            }
-            data.add(r);
-            logActivity(noun.substring(0, 1).toUpperCase() + noun.substring(1) + " added: " + r[0]);
-            refresh.run();
+            int modelRow = table.convertRowIndexToModel(selected);
+            if (modelRow < 0 || modelRow >= visibleRows.size()) return;
+            String[] f = visibleRows.get(modelRow);
+            String message = "Professor: " + f[0]
+                    + "\nRank: " + f[1]
+                    + "\nDepartment: " + f[2]
+                    + "\nEmail: " + f[3]
+                    + "\nPreferred contact: " + f[4]
+                    + "\nTypical reply: " + f[5]
+                    + "\nOffice hours: " + f[6]
+                    + "\nLinkedIn: " + f[7]
+                    + "\nSocials: " + f[8]
+                    + "\nEmployment type: " + f[9]
+                    + "\nWeekly load limit: " + f[10] + " hours";
+            JOptionPane.showMessageDialog(this, message, "Faculty Details",
+                    JOptionPane.INFORMATION_MESSAGE);
         });
+        
+        add.addActionListener(e -> {
+        String[] r = noun.equals("user")
+            ? userDialog("Add User", null, false, validator)
+            : rowDialog("Add " + noun, cols, opts, req, null, validator);
+
+    if (r == null) {
+        return;
+    }
+
+    if (noun.equals("class") && !confirmScheduleWorkload(r, null)) return;
+
+    if (noun.equals("class")) {
+        int newId = insertScheduleToDatabase(r);
+        if (newId < 0) return;
+
+        r = Arrays.copyOf(r, 10);
+        r[9] = String.valueOf(newId);
+
+    } else if (noun.equals("professor")) {
+        int newId = insertFacultyToDatabase(r);
+        if (newId < 0) return;
+
+        r = Arrays.copyOf(r, 12);
+        r[11] = String.valueOf(newId);
+
+    } else if (noun.equals("user")) {
+        String password = r[7];
+
+        int newUserId = insertUserToDatabase(r, password);
+        if (newUserId < 0) return;
+
+        r = Arrays.copyOf(r, 7);
+        r[5] = "Active";
+        r[6] = String.valueOf(newUserId);
+
+    } else if (noun.equals("announcement")) {
+        int newId = insertAnnouncementToDatabase(r);
+        if (newId < 0) return;
+
+        r = Arrays.copyOf(r, 7);
+        r[6] = String.valueOf(newId);
+    }
+
+    data.add(r);
+
+    if (noun.equals("class")) {
+        logActivity(scheduleActivityDetails("Schedule added", r));
+        JOptionPane.showMessageDialog(this,
+                "Schedule added successfully.\n\n"
+                + r[2] + " (" + r[1] + ")\n"
+                + r[0] + " | " + r[3] + " | " + r[4] + " - " + r[5]
+                + "\nProfessor: " + r[8],
+                "Schedule Saved", JOptionPane.INFORMATION_MESSAGE);
+    } else {
+        logActivity(noun.substring(0, 1).toUpperCase() + noun.substring(1)
+                + " added: " + r[0]);
+    }
+
+    refresh.run();
+});
+
         edit.addActionListener(e -> {
             int i = table.getSelectedRow();
             if (i < 0) {
                 warn("Please select a row to edit.");
                 return;
             }
-            String[] cur = data.get(i);
-            if (noun.equals("user") && cur[1].equalsIgnoreCase(currentUserEmail)) {
-                warn("You cannot edit the currently logged-in account from User Management.");
-                return;
+            int modelRow = table.convertRowIndexToModel(i);
+            if (modelRow < 0 || modelRow >= visibleRows.size()) {
+               warn("Please select a valid row.");
+               return;
             }
-            String[] r = rowDialog("Edit " + noun, cols, opts, req, cur, validator);
+
+            String[] cur = visibleRows.get(modelRow);
+            int dataIndex = data.indexOf(cur);
+
+            if (dataIndex < 0) {
+            warn("Unable to locate the selected user.");
+            return;
+            }
+            
+            String[] r = noun.equals("user")
+        ? userDialog("Edit User", cur, true, validator)
+        : rowDialog("Edit " + noun, cols, opts, req, cur, validator);
             if (r == null) {
                 return;
             }
@@ -4781,12 +5907,11 @@ void loadReports() {
                 r = Arrays.copyOf(r, 12);
                 r[11] = cur[11];
                 if (!updateFacultyInDatabase(r)) return;
-            } else if (noun.equals("user")) {
+            }   else if (noun.equals("user")) {
                 r = Arrays.copyOf(r, 7);
-                r[3] = cur.length > 3 ? cur[3] : ""; // Preserve Student ID.
-                r[4] = cur.length > 4 ? cur[4] : "—"; // Preserve Block/Section.
                 r[5] = cur.length > 5 ? cur[5] : "Active";
-                r[6] = cur[6]; // Preserve hidden user_Id for database update.
+                r[6] = cur[6];
+
                 if (!updateUserInDatabase(r)) return;
             } else if (noun.equals("announcement")) {
                 r = Arrays.copyOf(r, 7);
@@ -4794,22 +5919,47 @@ void loadReports() {
 
                 if (!updateAnnouncementInDatabase(r)) return;
             }
-            data.set(i, r);
-            logActivity(noun.substring(0, 1).toUpperCase() + noun.substring(1) + " updated: " + r[0]);
+            data.set(dataIndex, r);
+            if (noun.equals("class")) {
+                logActivity(scheduleActivityDetails("Schedule updated", r));
+                JOptionPane.showMessageDialog(this,
+                        "Schedule updated successfully.\n\n"
+                        + r[2] + " (" + r[1] + ")\n"
+                        + r[0] + " | " + r[3] + " | " + r[4] + " - " + r[5]
+                        + "\nProfessor: " + r[8],
+                        "Schedule Updated", JOptionPane.INFORMATION_MESSAGE);
+            } else {
+                logActivity(noun.substring(0, 1).toUpperCase() + noun.substring(1)
+                        + " updated: " + r[0]);
+            }
             refresh.run();
-            table.setRowSelectionInterval(i, i);
         });
+        
         del.addActionListener(e -> {
             int i = table.getSelectedRow();
             if (i < 0) {
                 warn("Please select a row to delete.");
                 return;
             }
-            String[] cur = data.get(i);
+            int modelRow = table.convertRowIndexToModel(i);
+            if (modelRow < 0 || modelRow >= visibleRows.size()) {
+               warn("Please select a valid row.");
+               return;
+            }
+
+            String[] cur = visibleRows.get(modelRow);
+            int dataIndex = data.indexOf(cur);
+
+            if (dataIndex < 0) {
+                warn("Unable to locate the selected user.");
+            return;
+            }
+
             if (protect != null && protect.test(cur)) {
                 warn("This item is protected and can't be deleted.");
-                return;
+            return;
             }
+            
             int c = JOptionPane.showConfirmDialog(this, "Delete \"" + cur[0] + "\"? This can't be undone.", "Delete " + noun, JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
             if (c != JOptionPane.YES_OPTION) {
                 return;
@@ -4818,44 +5968,156 @@ void loadReports() {
             if (noun.equals("professor") && !deleteFacultyFromDatabase(cur)) return;
             if (noun.equals("user") && !deleteUserFromDatabase(cur)) return;
             if (noun.equals("announcement") && !deleteAnnouncementFromDatabase(cur)) return;
-            data.remove(i);
-            logActivity(noun.substring(0, 1).toUpperCase() + noun.substring(1) + " removed: " + cur[0]);
+            data.remove(dataIndex);
+            if (noun.equals("class")) {
+                logActivity(scheduleActivityDetails("Schedule deleted", cur));
+                JOptionPane.showMessageDialog(this,
+                        "Schedule deleted successfully.",
+                        "Schedule Deleted", JOptionPane.INFORMATION_MESSAGE);
+            } else {
+                logActivity(noun.substring(0, 1).toUpperCase() + noun.substring(1)
+                        + " removed: " + cur[0]);
+            }
             refresh.run();
         });
 
-        JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
-        bar.setOpaque(false);
-        bar.add(add);
-        if (noun.equals("class")) {
-            JButton upload = btn("Upload Schedule (CSV)", false);
-            upload.addActionListener(e -> uploadScheduleCsv(data, refresh));
-            bar.add(upload);
-        }
-        bar.add(edit);
-        bar.add(del);
+        
+// ================= TOOLBAR =================
 
-        JPanel body = new JPanel(new BorderLayout(0, 8));
-        body.setOpaque(false);
-        JPanel top = vbox();
-        top.add(bar);
-        body.add(top, BorderLayout.NORTH);
-        JScrollPane sp = new JScrollPane(table);
-        sp.setBorder(new LineBorder(COLOR_LINE));
-        body.add(sp, BorderLayout.CENTER);
+JPanel bar = new JPanel(
+        new FlowLayout(FlowLayout.LEFT, 8, 0)
+);
+bar.setOpaque(false);
 
+// Add button
+bar.add(add);
+
+// Only ONE upload button for Schedule Management
+if (noun.equals("class")) {
+
+    JButton upload = btn("Upload Schedule (CSV)", false);
+
+    upload.addActionListener(e ->
+            uploadScheduleCsv(data, refresh)
+    );
+
+    bar.add(upload);
+}
+
+// Edit and Delete
+if (noun.equals("professor")) bar.add(details);
+bar.add(edit);
+bar.add(del);
+
+
+// ================= TABLE CONTAINER =================
+
+JPanel body = new JPanel(new BorderLayout(0, 10));
+body.setOpaque(false);
+
+JPanel top = new JPanel();
+top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
+top.setOpaque(false);
+
+// Compact live search for every management table.
+JPanel searchPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+searchPanel.setOpaque(false);
+JLabel searchLabel = new JLabel("Search:");
+searchLabel.setFont(FONT_BOLD);
+searchField.setPreferredSize(new Dimension(300, 32));
+searchPanel.add(searchLabel);
+searchPanel.add(searchField);
+filters.forEach((label, f) -> {
+    JLabel filterLabel = new JLabel(label + ":");
+    filterLabel.setFont(FONT_BOLD);
+    searchPanel.add(filterLabel);
+    searchPanel.add(f.getValue());
+});
+
+top.add(statsPanel);
+top.add(searchPanel);
+top.add(bar);
+
+body.add(top, BorderLayout.NORTH);
+
+// ================= SCROLLABLE TABLE =================
+
+JScrollPane sp = new JScrollPane(
+        table,
+        JScrollPane.VERTICAL_SCROLLBAR_ALWAYS,
+        JScrollPane.HORIZONTAL_SCROLLBAR_ALWAYS
+);
+
+sp.setBorder(new LineBorder(COLOR_LINE));
+sp.getViewport().setBackground(Color.WHITE);
+
+// Horizontal scrollbar
+JScrollBar horizontal = sp.getHorizontalScrollBar();
+horizontal.setPreferredSize(new Dimension(0, 18));
+horizontal.setUnitIncrement(25);
+horizontal.setBlockIncrement(100);
+
+// Vertical scrollbar
+JScrollBar vertical = sp.getVerticalScrollBar();
+vertical.setPreferredSize(new Dimension(16, 0));
+vertical.setUnitIncrement(20);
+
+body.add(sp, BorderLayout.CENTER);
+    
         JPanel page = pageWrap(title, sub, body);
         page.putClientProperty("noscroll", Boolean.TRUE);
         return page;
-    }
-
+}
+    
     String[] rowDialog(String title, String[] cols, String[][] opts, boolean[] req, String[] cur, BiFunction<String[], String[], String> validator) {
         JComponent[] inputs = new JComponent[cols.length];
         JPanel form = new JPanel(new GridLayout(0, 2, 8, 8));
+        // Code and Subject share one dropdown; a new professor's name is entered in three parts.
+        boolean subjectPicker = cols.length > 2 && "Code".equals(cols[1]) && "Subject".equals(cols[2])
+                && opts != null && opts[1] != null && opts[2] != null;
+        boolean splitName = cur == null && "Professor".equals(cols[0]);
+        JTextField lastName = new JTextField(20), firstName = new JTextField(20), middleName = new JTextField(20);
         for (int i = 0; i < cols.length; i++) {
+            if (splitName && i == 0) {
+                inputs[i] = new JTextField();
+                form.add(new JLabel("Last Name *"));
+                form.add(lastName);
+                form.add(new JLabel("First Name *"));
+                form.add(firstName);
+                form.add(new JLabel("Middle Name"));
+                form.add(middleName);
+                continue;
+            }
+            if (subjectPicker && (i == 1 || i == 2)) {
+                JComboBox<String> hidden = new JComboBox<>(opts[i]);
+                if (cur != null) hidden.setSelectedItem(cur[i]);
+                inputs[i] = hidden;
+                if (i == 2) {
+                    JComboBox<?> code = (JComboBox<?>) inputs[1];
+                    JComboBox<String> picker = new JComboBox<>();
+                    for (int k = 0; k < opts[1].length; k++) {
+                        picker.addItem(opts[1][k].isEmpty() ? "" : opts[1][k] + " - " + opts[2][k]);
+                    }
+                    picker.setSelectedIndex(Math.max(0, code.getSelectedIndex()));
+                    hidden.setSelectedIndex(picker.getSelectedIndex());
+                    code.setSelectedIndex(picker.getSelectedIndex());
+                    picker.addActionListener(e -> {
+                        code.setSelectedIndex(picker.getSelectedIndex());
+                        hidden.setSelectedIndex(picker.getSelectedIndex());
+                    });
+                    form.add(new JLabel("Subject *"));
+                    form.add(picker);
+                }
+                continue;
+            }
             form.add(new JLabel(cols[i] + ((req == null || req[i]) ? " *" : "")));
             if (opts != null && opts[i] != null) {
                 JComboBox<String> cb = new JComboBox<>(opts[i]);
                 if (cur != null) {
+                    // Keep a reply time saved before this was a dropdown.
+                    if ("Typical reply".equals(cols[i]) && !Arrays.asList(opts[i]).contains(cur[i])) {
+                        cb.addItem(cur[i]);
+                    }
                     cb.setSelectedItem(cur[i]);
                 }
                 inputs[i] = cb;
@@ -4868,6 +6130,14 @@ void loadReports() {
             int r = JOptionPane.showConfirmDialog(this, form, title, JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
             if (r != JOptionPane.OK_OPTION) {
                 return null;
+            }
+            if (splitName) {
+                String last = lastName.getText().trim(), first = firstName.getText().trim(), middle = middleName.getText().trim();
+                if (last.isEmpty() || first.isEmpty()) {
+                    warn("Please fill in Last Name and First Name.");
+                    continue;
+                }
+                ((JTextField) inputs[0]).setText(last + ", " + first + (middle.isEmpty() ? "" : " " + middle));
             }
             String[] out = new String[cols.length];
             String missing = null;
@@ -4889,6 +6159,7 @@ void loadReports() {
             return out;
         }
     }
+    
 
     // ====================== ANNOUNCEMENT CRUD DATABASE ======================
 
@@ -5323,6 +6594,7 @@ void loadReports() {
                 } catch (Exception ex) { conn.rollback(); throw ex; }
                 finally { conn.setAutoCommit(oldAuto); }
             }
+            logActivity("Schedules imported from CSV: " + imported + " row(s)");
             scheduleData.clear(); scheduleData.addAll(loadSchedules());
             refresh.run();
             info("Successfully imported " + imported + " schedule rows.");
@@ -5339,7 +6611,35 @@ void loadReports() {
         }
     }
 
+    boolean openAvailabilityTab = false;
+
+    // Subject codes and names from MySQL, in matching order, with a blank first choice.
+    // Returns nulls if none could be loaded, so the form falls back to text fields.
+    String[][] loadSubjectOptions() {
+        List<String> codes = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        codes.add("");
+        names.add("");
+        String sql = "SELECT subject_code, subject_name FROM subjects ORDER BY subject_code";
+        try (Connection conn = database.getConnection();
+             PreparedStatement pst = conn.prepareStatement(sql);
+             ResultSet rs = pst.executeQuery()) {
+            while (rs.next()) {
+                codes.add(rs.getString("subject_code"));
+                names.add(rs.getString("subject_name"));
+            }
+        } catch (SQLException ex) {
+            ex.printStackTrace();
+            warn("Could not load subjects from MySQL.");
+        }
+        if (codes.size() == 1) return new String[][]{null, null};
+        return new String[][]{codes.toArray(new String[0]), names.toArray(new String[0])};
+    }
+
     JComponent scheduleMgmtPage() {
+    schedule.clear();
+    schedule.addAll(loadSchedules());
+
     String[] cols = {
         "Block", "Code", "Subject", "Day",
         "Start", "End", "Mode", "Room", "Professor"
@@ -5347,9 +6647,9 @@ void loadReports() {
 
     List<String> times = new ArrayList<>();
 
-    for (int h = 7; h <= 19; h++) {
+    for (int h = 7; h <= 21; h++) {
         for (int m = 0; m < 60; m += 30) {
-            if (h == 19 && m > 0) {
+            if (h == 21 && m > 0) {
                 break;
             }
 
@@ -5361,16 +6661,22 @@ void loadReports() {
         }
     }
 
-    String[] profNames = new String[faculty.size()];
+    // Show faculty in assignment priority order:
+    // Part-time, Temporary Substitute, then Regular Instructor.
+    List<String[]> prioritizedFaculty = new ArrayList<>(faculty);
+    prioritizedFaculty.sort(Comparator.comparingInt(this::facultyAssignmentPriority));
 
-    for (int i = 0; i < faculty.size(); i++) {
-        profNames[i] = faculty.get(i)[0];
+    String[] profNames = new String[prioritizedFaculty.size()];
+    for (int i = 0; i < prioritizedFaculty.size(); i++) {
+        profNames[i] = prioritizedFaculty.get(i)[0];
     }
+
+    String[][] subjectOptions = loadSubjectOptions();
 
     String[][] opts = {
         loadBlockNamesFromDatabase(),
-        null,
-        null,
+        subjectOptions[0],
+        subjectOptions[1],
         DAYS,
         times.toArray(new String[0]),
         times.toArray(new String[0]),
@@ -5439,22 +6745,142 @@ void loadReports() {
         return null;
     };
 
-    return crudPage(
+    JComponent schedulePage = crudPage(
         "Schedule Management",
         "Edit schedules and rooms. Changes show up for students right away.",
-        cols,
-        schedule,
-        opts,
-        req,
-        val,
-        null,
-        "class"
+        cols, schedule, opts, req, val, null, "class"
     );
+    JTabbedPane scheduleTabs = new JTabbedPane();
+    stylePaletteTabs(scheduleTabs);
+    scheduleTabs.addTab("Class Schedules", bodyOf(schedulePage));
+    scheduleTabs.addTab("Available Time Slots", availableSchedulePanel());
+    if (openAvailabilityTab) {
+        scheduleTabs.setSelectedIndex(1);
+        openAvailabilityTab = false;
+    }
+
+    JPanel page = pageWrap("Schedule Management",
+        "Manage classes and find open time slots.", scheduleTabs);
+    page.putClientProperty("noscroll", Boolean.TRUE);
+    return page;
 }
 
+    JPanel availableSchedulePanel() {
+        JPanel card = card();
+
+        JComboBox<String> block = new JComboBox<>(loadBlockNamesFromDatabase());
+        JComboBox<String> day = new JComboBox<>(DAYS);
+        JComboBox<String> professor = new JComboBox<>();
+        professor.addItem("Any professor");
+        List<String[]> facultyOptions = loadFaculty();
+        facultyOptions.sort(Comparator.comparingInt(this::facultyAssignmentPriority));
+        for (String[] f : facultyOptions) professor.addItem(f[0]);
+        JTextField room = new JTextField(8);
+        JComboBox<String> mode = new JComboBox<>(new String[]{"FTF", "Online"});
+        JComboBox<String> duration = new JComboBox<>(new String[]{"30 minutes", "1 hour", "1 hour 30 minutes", "2 hours", "2 hours 30 minutes", "3 hours", "3 hours 30 minutes", "4 hours"});
+
+        JPanel filters = new JPanel(new GridLayout(2, 3, 14, 10));
+        filters.setOpaque(false);
+        filters.add(formField("Block", block));
+        filters.add(formField("Day", day));
+        filters.add(formField("Duration", duration));
+        filters.add(formField("Professor", professor));
+        filters.add(formField("Mode", mode));
+        filters.add(formField("Room (optional)", room));
+
+        DefaultTableModel model = new DefaultTableModel(new String[]{"Day","Start","End","Block","Professor","Room","Status"},0) {
+            @Override public boolean isCellEditable(int r, int c) { return false; }
+        };
+        JTable table = new JTable(model);
+        styleTable(table);
+        table.setRowHeight(26);
+        JScrollPane sp = new JScrollPane(table);
+        sp.getViewport().setBackground(Color.WHITE);
+        sp.setBorder(new LineBorder(COLOR_LINE));
+        JLabel result = lbl("Choose filters to find available slots.", FONT_SMALL, COLOR_TEXT_MUTED);
+        JButton search = btn("Find available times", true);
+
+        Runnable refreshSlots = () -> {
+            model.setRowCount(0);
+            schedule.clear();
+            schedule.addAll(loadSchedules());
+            String selectedBlock = (String) block.getSelectedItem();
+            String selectedDay = (String) day.getSelectedItem();
+            String selectedProfessor = String.valueOf(professor.getSelectedItem());
+            if ("Any professor".equals(selectedProfessor)) selectedProfessor = null;
+            String selectedRoom = room.getText().trim();
+            String selectedMode = String.valueOf(mode.getSelectedItem());
+            int mins = (duration.getSelectedIndex() + 1) * 30; // options go up in 30-minute steps
+            if (selectedBlock == null) { result.setText("No blocks found in MySQL."); return; }
+
+            int count = 0;
+            java.time.format.DateTimeFormatter tf = java.time.format.DateTimeFormatter.ofPattern("h:mm a");
+            for (int start = 420; start + mins <= 1260; start += 30) {
+                double st = start / 60.0, en = (start + mins) / 60.0;
+                boolean busy = false;
+                for (String[] c : schedule) {
+                    if (!c[3].equalsIgnoreCase(selectedDay)) continue;
+                    if (!(st < toHours(c[5]) && toHours(c[4]) < en)) continue;
+                    if (selectedBlock.equalsIgnoreCase(c[0])
+                        || (selectedProfessor != null && selectedProfessor.equalsIgnoreCase(c[8]))
+                        || ("FTF".equals(selectedMode) && !selectedRoom.isEmpty()
+                            && "FTF".equalsIgnoreCase(c[6]) && selectedRoom.equalsIgnoreCase(c[7]))) {
+                        busy = true; break;
+                    }
+                }
+                if (!busy && selectedProfessor != null) {
+                    for (String[] f : facultyOptions) if (f[0].equalsIgnoreCase(selectedProfessor)) {
+                        double limit = facultyWeeklyLimit(f);
+                        if (limit > 0 && scheduledWeeklyHours(selectedProfessor) + mins / 60.0 > limit + .001) busy = true;
+                        break;
+                    }
+                }
+                if (!busy) {
+                    java.time.LocalTime a = java.time.LocalTime.of(start / 60, start % 60);
+                    java.time.LocalTime b = java.time.LocalTime.of((start + mins) / 60, (start + mins) % 60);
+                    model.addRow(new Object[]{selectedDay, a.format(tf), b.format(tf), selectedBlock,
+                        selectedProfessor == null ? "Any professor" : selectedProfessor,
+                        "Online".equals(selectedMode) ? "MS Teams" : (selectedRoom.isEmpty() ? "Not specified" : selectedRoom),
+                        "Available"});
+                    count++;
+                }
+            }
+            result.setText(count + " available slot(s); start times are spaced 30 minutes apart.");
+        };
+        search.addActionListener(e -> refreshSlots.run());
+        block.addActionListener(e -> refreshSlots.run());
+        day.addActionListener(e -> refreshSlots.run());
+        professor.addActionListener(e -> refreshSlots.run());
+        mode.addActionListener(e -> refreshSlots.run());
+        duration.addActionListener(e -> refreshSlots.run());
+
+        room.addActionListener(e -> refreshSlots.run());
+
+        JPanel footer = new JPanel(new BorderLayout(8, 0));
+        footer.setOpaque(false);
+        footer.add(result, BorderLayout.CENTER);
+        footer.add(search, BorderLayout.EAST);
+
+        // Filters stay at the top; the results table takes all remaining space.
+        JPanel top = new JPanel(new BorderLayout(0, 12));
+        top.setOpaque(false);
+        top.add(lbl("Choose your filters to see open time slots between 7:00 AM and 9:00 PM.",
+            FONT_SMALL, COLOR_TEXT_MUTED), BorderLayout.NORTH);
+        top.add(filters, BorderLayout.CENTER);
+        top.add(footer, BorderLayout.SOUTH);
+        card.setLayout(new BorderLayout(0, 12));
+        card.add(top, BorderLayout.NORTH);
+        card.add(sp, BorderLayout.CENTER);
+        SwingUtilities.invokeLater(refreshSlots);
+        return card;
+    }
+
     JComponent facultyMgmtPage() {
+        faculty.clear();
+        faculty.addAll(loadFaculty());
+
         String[] cols = {"Professor", "Rank", "Department", "Email", "Preferred contact", "Typical reply", "Office hours", "LinkedIn", "Socials", "Employment type", "Weekly load limit (hrs)"};
-        String[][] opts = {null, null, null, null, {"Email", "MS Teams", "Messenger", "Phone", "In-person"}, null, null, null, null, {"Part-time", "Temporary Substitute", "Regular Instructor"}, null};
+        String[][] opts = {null, null, null, null, {"Email", "MS Teams", "Messenger", "Phone", "In-person"}, REPLY_TIMES, null, null, null, {"Part-time", "Temporary Substitute", "Regular Instructor"}, null};
         boolean[] req = {true, true, true, true, true, true, true, false, false, true, true};
         BiFunction<String[], String[], String> val = (n, old) -> {
             if (!n[3].matches("(?i)^[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}$")) {
@@ -5489,20 +6915,220 @@ void loadReports() {
         return crudPage("Faculty Management", "Add, edit or remove professors. (Professors with classes can't be removed.)", cols, faculty, opts, req, val, protect, "professor");
     }
 
+    
     JComponent userMgmtPage() {
-        String[] cols = {"Name", "Email", "Role"};
-        String[][] opts = {null, null, {"Student", "Student Representative", "Professor", "Admin"}};
-        boolean[] req = {true, true, true};
-        BiFunction<String[], String[], String> val = (n, old) -> {
-            if (!n[1].matches("(?i)^[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}$")) return "Please enter a valid email address.";
-            if (n[2].equalsIgnoreCase("Admin") && old != null && old[1].equalsIgnoreCase(currentUserEmail))
-                return "You cannot change the role of your own logged-in account.";
-            for (String[] u : users) if (u != old && u[1].equalsIgnoreCase(n[1])) return "That email is already registered.";
-            return null;
-        };
-        Predicate<String[]> protect = u -> u[1].equalsIgnoreCase(currentUserEmail);
-        return crudPage("User Management", "Manage account name, login email and role. Student block and faculty department stay linked to their profile records.", cols, users, opts, req, val, protect, "user");
+    users.clear();
+    users.addAll(loadUsers());
+
+    String[] cols = {
+        "Name", "Email", "Role", "Student ID", "Block/Section"
+    };
+
+    BiFunction<String[], String[], String> val = (n, old) -> {
+        if (n[0].trim().isEmpty()) {
+            return "Please enter the user's name.";
+        }
+
+        if (!n[1].matches("(?i)^[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}$")) {
+            return "Please enter a valid email address.";
+        }
+
+        for (String[] u : users) {
+            if (u != old && u[1].equalsIgnoreCase(n[1])) {
+                return "That email address is already registered.";
+            }
+        }
+
+        return null;
+    };
+
+    return crudPage(
+        "User Management",
+        "Add, search, edit, and manage user accounts.",
+        cols,
+        users,
+        null,
+        null,
+        val,
+        null,
+        "user"
+    );
+}
+
+
+    String[] userDialog(String title, String[] cur, boolean editing,
+        BiFunction<String[], String[], String> validator) {
+
+    JTextField lastName = new JTextField(18);
+    JTextField firstName = new JTextField(18);
+    JTextField middleName = new JTextField(18);
+    JTextField email = new JTextField(18);
+    JPasswordField password = new JPasswordField(18);
+    JTextField studentId = new JTextField(18);
+
+    JComboBox<String> role = new JComboBox<>(new String[]{
+        "Student", "Student Representative", "Professor", "Admin"
+    });
+
+    JComboBox<String> block = new JComboBox<>();
+
+    try (Connection conn = database.getConnection();
+         PreparedStatement pst = conn.prepareStatement(
+                 "SELECT block_name FROM blocks ORDER BY block_name");
+         ResultSet rs = pst.executeQuery()) {
+
+        while (rs.next()) {
+            block.addItem(rs.getString("block_name"));
+        }
+
+    } catch (SQLException ex) {
+        ex.printStackTrace();
+        warn("Could not load Block / Section options.\n" + ex.getMessage());
+        return null;
     }
+
+    if (editing && cur != null) {
+        String fullName = cur[0];
+        String[] nameParts = fullName.split(",", 2);
+
+        if (nameParts.length == 2) {
+            lastName.setText(nameParts[0].trim());
+
+            String[] firstParts = nameParts[1].trim().split("\\s+", 2);
+            firstName.setText(firstParts[0]);
+
+            if (firstParts.length > 1) {
+                middleName.setText(firstParts[1]);
+            }
+        } else {
+            firstName.setText(fullName);
+        }
+
+        email.setText(cur[1]);
+        role.setSelectedItem(cur[2]);
+
+        if (cur.length > 3) {
+            studentId.setText(cur[3]);
+        }
+
+        if (cur.length > 4 && !cur[4].equals("—")) {
+            block.setSelectedItem(cur[4]);
+        }
+    }
+
+    JLabel studentIdLabel = new JLabel("Student ID *");
+    JLabel blockLabel = new JLabel("Block / Section *");
+
+    JPanel form = new JPanel(new GridLayout(0, 2, 8, 8));
+
+    form.add(new JLabel("Last Name *"));
+    form.add(lastName);
+
+    form.add(new JLabel("First Name *"));
+    form.add(firstName);
+
+    form.add(new JLabel("Middle Name"));
+    form.add(middleName);
+
+    form.add(new JLabel("Email *"));
+    form.add(email);
+
+    if (!editing) {
+        form.add(new JLabel("Password *"));
+        form.add(password);
+    }
+
+    form.add(new JLabel("Role *"));
+    form.add(role);
+
+    form.add(studentIdLabel);
+    form.add(studentId);
+
+    form.add(blockLabel);
+    form.add(block);
+
+    Runnable updateStudentFields = () -> {
+        boolean show = isStudentRole(String.valueOf(role.getSelectedItem()));
+
+        studentIdLabel.setVisible(show);
+        studentId.setVisible(show);
+        blockLabel.setVisible(show);
+        block.setVisible(show);
+
+        form.revalidate();
+        form.repaint();
+    };
+
+    role.addActionListener(e -> updateStudentFields.run());
+    updateStudentFields.run();
+
+    while (true) {
+        int result = JOptionPane.showConfirmDialog(
+                this, form, title,
+                JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE
+        );
+
+        if (result != JOptionPane.OK_OPTION) {
+            return null;
+        }
+
+        String last = lastName.getText().trim();
+        String first = firstName.getText().trim();
+        String middle = middleName.getText().trim();
+        String selectedRole = String.valueOf(role.getSelectedItem());
+
+        if (last.isEmpty() || first.isEmpty() || email.getText().trim().isEmpty()) {
+            warn("Please fill in Last Name, First Name, and Email.");
+            continue;
+        }
+
+        String fullName = last + ", " + first
+                + (middle.isEmpty() ? "" : " " + middle);
+
+        String selectedStudentId = studentId.getText().trim();
+        String selectedBlock = block.getSelectedItem() == null
+                ? "" : String.valueOf(block.getSelectedItem());
+
+        if (isStudentRole(selectedRole)
+                && (selectedStudentId.isEmpty() || selectedBlock.isEmpty())) {
+            warn("Please provide the Student ID and Block / Section.");
+            continue;
+        }
+
+        String[] validationRow = {
+            fullName,
+            email.getText().trim(),
+            selectedRole
+        };
+
+        String error = validator == null
+                ? null : validator.apply(validationRow, cur);
+
+        if (error != null) {
+            warn(error);
+            continue;
+        }
+
+        String enteredPassword = new String(password.getPassword());
+
+        if (!editing && enteredPassword.trim().length() < 4) {
+            warn("Initial password must be at least 4 characters.");
+            continue;
+        }
+
+        return new String[]{
+            fullName,
+            email.getText().trim(),
+            selectedRole,
+            isStudentRole(selectedRole) ? selectedStudentId : "",
+            isStudentRole(selectedRole) ? selectedBlock : "—",
+            "Active",
+            editing && cur.length > 6 ? cur[6] : "",
+            enteredPassword
+        };
+    }
+}
 
         // ====================== MAIN ======================
         public static void main(String[] args) {
@@ -5518,3 +7144,4 @@ void loadReports() {
     });
 }
     }
+
