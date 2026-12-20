@@ -220,6 +220,19 @@ import java.sql.Types;
         }
 
         logActivity("Report submitted: " + type);
+        
+        if (!isStudent()) {
+    try (PreparedStatement admins = conn.prepareStatement(
+            "SELECT user_Id FROM users WHERE UPPER(TRIM(role)) = 'ADMIN'");
+         ResultSet ars = admins.executeQuery()) {
+        while (ars.next()) {
+            createProfileNotification(ars.getInt(1),
+                "New report from " + currentUserName,
+                type + ": " + (details.length() > 120 ? details.substring(0, 117) + "..." : details),
+                "Report", null);
+        }
+    } catch (SQLException ignored) { }
+}
         loadReports();
         return true;
 
@@ -409,15 +422,17 @@ import java.sql.Types;
 
           // Add the login card to the main panel
             GridBagConstraints gbc = new GridBagConstraints();
-            gbc.gridx = 0;
-            gbc.gridy = 0;
-            gbc.anchor = GridBagConstraints.CENTER;
+gbc.gridx = 0;
+gbc.gridy = 0;
+gbc.anchor = GridBagConstraints.CENTER;
+gbc.fill = GridBagConstraints.NONE;   // keep the card at its own 360x450 size
+gbc.weightx = 0;
+gbc.weighty = 0;
 
-            panel.add(card, gbc);
+panel.add(card, gbc);
 
-            return panel;
+return panel;
     }
-    
 
     // ====================== 2. DASHBOARD  ======================
     String normalizeRole(String role) {
@@ -849,7 +864,7 @@ top.add(right, BorderLayout.EAST);
     }
 
     
-    JPanel row2(JComponent left, JComponent right) {
+   JPanel row2(JComponent left, JComponent right) {
     JPanel p = new JPanel(new GridBagLayout());
     p.setOpaque(false);
 
@@ -859,19 +874,32 @@ top.add(right, BorderLayout.EAST);
     gbc.fill = GridBagConstraints.HORIZONTAL;
     gbc.anchor = GridBagConstraints.NORTH;
 
-    // Left column: 40%
     gbc.gridx = 0;
     gbc.weightx = 0.40;
     gbc.insets = new Insets(0, 0, 0, 6);
-    p.add(left, gbc);
+    p.add(weightedCell(left), gbc);
 
-    // Right column: 60%
     gbc.gridx = 1;
     gbc.weightx = 0.60;
     gbc.insets = new Insets(0, 6, 0, 0);
-    p.add(right, gbc);
+    p.add(weightedCell(right), gbc);
 
     return p;
+}
+
+// Ignores the child's preferred width so the 40/60 weights decide the width.
+JComponent weightedCell(JComponent c) {
+    JPanel w = new JPanel(new BorderLayout()) {
+        @Override public Dimension getPreferredSize() {
+            return new Dimension(0, super.getPreferredSize().height);
+        }
+        @Override public Dimension getMinimumSize() {
+            return new Dimension(0, super.getMinimumSize().height);
+        }
+    };
+    w.setOpaque(false);
+    w.add(c, BorderLayout.CENTER);
+    return w;
 }
 
    
@@ -1508,7 +1536,7 @@ boolean showDialog(int kind, String heading, String msg, boolean yesNo) {
         if (fullName.isEmpty()) {
             fullName = "User";
         }
-        title = "Welcome, " + fullName;
+        title = "Welcome, " + fullName + "!";
 
         if (isAdmin()) {
             sub = term + " \u00B7 " + LocalDate.now().format(DATE_FMT);
@@ -1613,7 +1641,7 @@ boolean showDialog(int kind, String heading, String msg, boolean yesNo) {
         date.setBorder(new EmptyBorder(2, 0, 6, 0));
         r.add(date);
 
-        JLabel content = lbl(
+      JLabel content = lbl(
             "<html><body style='width: 300px'>"
             + a[3]
             + "</body></html>",
@@ -1776,24 +1804,26 @@ boolean showDialog(int kind, String heading, String msg, boolean yesNo) {
         actions.add(lbl("Go directly to the main administration tasks.", FONT_NORMAL, COLOR_TEXT_MUTED));
         actions.add(Box.createVerticalStrut(10));
         // Equal-width action buttons keep spacing consistent at different window sizes.
-        JPanel buttons = new JPanel(new GridLayout(1, 4, 12, 0));
-        buttons.setOpaque(false);
-        JButton schedulesButton = btn("Manage schedules", true);
-        schedulesButton.addActionListener(e -> navigate("Schedules"));
-        JButton facultyButton = btn("Manage faculty", false);
-        facultyButton.addActionListener(e -> navigate("Faculty"));
-        JButton usersButton = btn("Manage users", false);
-        usersButton.addActionListener(e -> navigate("Users"));
-        JButton announcementsButton = btn("Announcements", false);
-        announcementsButton.addActionListener(e -> navigate("Announcements"));
-        for (JButton actionButton : new JButton[]{
-                schedulesButton, facultyButton, usersButton, announcementsButton}) {
-            actionButton.setPreferredSize(new Dimension(150, 38));
-            actionButton.setMinimumSize(new Dimension(110, 36));
-            buttons.add(actionButton);
-        }
-        buttons.setAlignmentX(Component.LEFT_ALIGNMENT);
-        actions.add(buttons);
+        JPanel buttons = new JPanel(new GridLayout(2, 2, 8, 8));
+buttons.setOpaque(false);
+buttons.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+JButton schedulesButton = btn("Manage schedules", true);
+schedulesButton.addActionListener(e -> navigate("Schedules"));
+JButton facultyButton = btn("Manage faculty", false);
+facultyButton.addActionListener(e -> navigate("Faculty"));
+JButton usersButton = btn("Manage users", false);
+usersButton.addActionListener(e -> navigate("Users"));
+JButton announcementsButton = btn("Announcements", false);
+announcementsButton.addActionListener(e -> navigate("Announcements"));
+
+buttons.add(schedulesButton);
+buttons.add(facultyButton);
+buttons.add(usersButton);
+buttons.add(announcementsButton);
+
+actions.add(buttons);
+
 
         JPanel attention = cardWithTitle("Needs attention");
         if (pending == 0) {
@@ -1813,7 +1843,12 @@ boolean showDialog(int kind, String heading, String msg, boolean yesNo) {
             openReports.addActionListener(e -> navigate("Reports"));
             attention.add(openReports);
         }
-        addRow(body, row2(actions, attention));
+        
+        JPanel adminRow = new JPanel(new GridLayout(1, 2, 12, 0));
+adminRow.setOpaque(false);
+adminRow.add(actions);      // no north() wrapper: GridLayout makes both cards the same height
+adminRow.add(attention);
+addRow(body, adminRow);
 
         // Restore the Recent Activity section using the existing MySQL activity log.
         JPanel recentActivity = cardWithTitle("Recent Activity");
@@ -2111,22 +2146,14 @@ String workloadStatus(String[] f) {
     JPanel facultyWorkloadPanel(DefaultTableModel model, String title) {
     JPanel panel = cardWithTitle(title);
 
-    JTable table = new JTable(model);
-    styleTable(table);
-
-    // Slightly larger table text
-    table.setFont(new Font("SansSerif", Font.PLAIN, 14));
-    table.setRowHeight(34);
-
-    // Larger column headers
-    table.getTableHeader().setFont(
-            new Font("SansSerif", Font.BOLD, 14)
-    );
-    table.getTableHeader().setPreferredSize(
-            new Dimension(0, 36)
-    );
-
-    table.setAutoResizeMode(JTable.AUTO_RESIZE_ALL_COLUMNS);
+    // Stretches to fill the window when maximized, scrolls horizontally when small.
+JTable table = new JTable(model) {
+    @Override public boolean getScrollableTracksViewportWidth() {
+        return getParent() == null || getPreferredSize().width < getParent().getWidth();
+    }
+};
+styleTable(table);
+table.setAutoResizeMode(JTable.AUTO_RESIZE_ALL_COLUMNS);
 
     table.setPreferredScrollableViewportSize(
             new Dimension(700,
@@ -3086,6 +3113,12 @@ final double chartTotalLimit = totalLimit;
                 + LocalDate.now().plusDays(1).format(dueFmt));
         return;
     }
+    
+    if (d.isBefore(LocalDate.now())) {
+    warn("The due date cannot be in the past. Please choose today or a later date.");
+    fDue.requestFocusInWindow();
+    return;
+}
 
     // Save task to MySQL
     if (addTaskToDatabase(name, subject, d, priority)) {
@@ -3263,6 +3296,12 @@ final double chartTotalLimit = totalLimit;
             warn("Invalid date. Use MM/dd/yyyy.");
             return;
         }
+        
+        // A past date is allowed only if the task's existing date was left unchanged.
+if (due.isBefore(LocalDate.now()) && !due.equals(t.due)) {
+    warn("The due date cannot be in the past. Please choose today or a later date.");
+    return;
+}
 
         String subject = String.valueOf(editSubject.getSelectedItem());
         String priority = String.valueOf(editPriority.getSelectedItem());
@@ -3317,10 +3356,7 @@ final double chartTotalLimit = totalLimit;
     JComponent finderPage() {
         JPanel body = vbox();
 
-        if (isRep()) {
-            addRow(body, commInfoCard());
-        }
-
+      
         JPanel filters = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         filters.setOpaque(false);
         JTextField search = new JTextField(20);
@@ -5270,9 +5306,11 @@ void loadReports() {
                         .format(DATE_FMT);
             }
 
-            r.target = r.role.equalsIgnoreCase("professor")
-                    || r.status.equals("Forwarded")
-                    ? "ADMIN" : "REP";
+            String roleNorm = normalizeRole(r.role);
+r.target = roleNorm.equals("PROFESSOR")
+        || roleNorm.equals("STUDENT REPRESENTATIVE")
+        || "Forwarded".equals(r.status)
+        ? "ADMIN" : "REP";
 
             reports.add(r);
         }
@@ -5460,8 +5498,10 @@ void loadReports() {
 
     // =================== REPORTS REVIEW TABLE for Rep & Admin===================
     JComponent reportsPage(boolean admin) {
+        loadReports();   // always show the latest reports from MySQL
         return reportsReviewPage(admin);
     }
+
 
     JComponent reportsReviewPage(boolean admin) {
         String[] cols = {"ID", "Type", "Details", "Reported by", "Date", "Status"};
