@@ -2069,11 +2069,17 @@ public class AcadKoSwing extends JFrame {
     boolean professorHasTimeConflict(String professorName, String[] proposedRow, String[] oldRow) {
         double proposedStart = toHours(proposedRow[4]);
         double proposedEnd = toHours(proposedRow[5]);
+        String oldScheduleId = oldRow != null && oldRow.length > 9 ? oldRow[9] : null;
 
         for (String[] existing : schedule) {
-            if (existing == oldRow) continue;
-            if (existing.length <= 8) continue;
-            if (!existing[3].equalsIgnoreCase(proposedRow[3])) continue;
+            if (existing == null || existing.length <= 8) continue;
+
+            // During Edit, compare the database ID rather than array identity.
+            // loadSchedules() creates new arrays, so object identity is not reliable.
+            if (oldScheduleId != null && existing.length > 9
+            && oldScheduleId.equals(existing[9])) continue;
+
+            if (!sameScheduleDay(existing[3], proposedRow[3])) continue;
             if (!existing[8].equalsIgnoreCase(professorName)) continue;
 
             double existingStart = toHours(existing[4]);
@@ -2104,7 +2110,8 @@ public class AcadKoSwing extends JFrame {
         candidates.sort(Comparator.comparingInt(this::facultyAssignmentPriority));
 
         for (String[] candidate : candidates) {
-            if (candidate == null || candidate.length <= 10) continue;
+            if (candidate == null || candidate.length <= 10
+            || candidate[0] == null || candidate[0].trim().isEmpty()) continue;
             if (candidate[0].equalsIgnoreCase(excludedProfessor)) continue;
 
             double limit = facultyWeeklyLimit(candidate);
@@ -2113,6 +2120,7 @@ public class AcadKoSwing extends JFrame {
             double projected = projectedFacultyHours(candidate, classHours, oldRow);
             if (projected > limit + 0.001) continue;
 
+            // A replacement must be free at this exact day and time as well.
             if (professorHasTimeConflict(candidate[0], proposedRow, oldRow)) continue;
 
             return candidate;
@@ -7109,6 +7117,71 @@ if (!p.matches("[0-9]{11}")) {
             updateRoom.run();
 
         }
+
+        // Filter the Professor dropdown whenever Day, Start, or End changes.
+        // This is a convenience filter only; the validator below rechecks the
+        // database at Save time to protect against concurrent schedule changes.
+        if (cols.length > 8 && "Professor".equals(cols[8])
+        && inputs[3] instanceof JComboBox
+        && inputs[4] instanceof JComboBox
+        && inputs[5] instanceof JComboBox
+        && inputs[8] instanceof JComboBox) {
+
+            @SuppressWarnings("unchecked")
+            JComboBox<String> dayBox = (JComboBox<String>) inputs[3];
+            @SuppressWarnings("unchecked")
+            JComboBox<String> startBox = (JComboBox<String>) inputs[4];
+            @SuppressWarnings("unchecked")
+            JComboBox<String> endBox = (JComboBox<String>) inputs[5];
+            @SuppressWarnings("unchecked")
+            JComboBox<String> professorBox = (JComboBox<String>) inputs[8];
+
+            boolean[] refreshingProfessorChoices = {false};
+
+            Runnable refreshProfessorChoices = () -> {
+                if (refreshingProfessorChoices[0]) return;
+
+                String dayValue = String.valueOf(dayBox.getSelectedItem());
+                Object startValue = startBox.isEditable()
+                    ? startBox.getEditor().getItem() : startBox.getSelectedItem();
+                Object endValue = endBox.isEditable()
+                    ? endBox.getEditor().getItem() : endBox.getSelectedItem();
+
+                String startText = startValue == null ? "" : startValue.toString().trim();
+                String endText = endValue == null ? "" : endValue.toString().trim();
+
+                String selected = String.valueOf(professorBox.getSelectedItem());
+                String[] choices = availableProfessorNamesForSlot(
+                    dayValue, startText, endText, cur
+                );
+
+                refreshingProfessorChoices[0] = true;
+                try {
+                    professorBox.removeAllItems();
+                    for (String name : choices) professorBox.addItem(name);
+
+                    if (!selected.isEmpty()) {
+                        for (int i = 0; i < professorBox.getItemCount(); i++) {
+                            if (selected.equalsIgnoreCase(professorBox.getItemAt(i))) {
+                                professorBox.setSelectedIndex(i);
+                                break;
+                            }
+                        }
+                    }
+                    if (professorBox.getSelectedIndex() < 0
+                    && professorBox.getItemCount() > 0) {
+                        professorBox.setSelectedIndex(0);
+                    }
+                } finally {
+                    refreshingProfessorChoices[0] = false;
+                }
+            };
+
+            dayBox.addActionListener(e -> refreshProfessorChoices.run());
+            startBox.addActionListener(e -> refreshProfessorChoices.run());
+            endBox.addActionListener(e -> refreshProfessorChoices.run());
+            refreshProfessorChoices.run();
+        }
         while (true) {
             int r = JOptionPane.showConfirmDialog(this, form, title, JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
             if (r != JOptionPane.OK_OPTION) {
@@ -7150,6 +7223,9 @@ if (!p.matches("[0-9]{11}")) {
                 continue;
             }
             String err = validator == null ? null : validator.apply(out, cur);
+            if ("__CANCEL_DIALOG__".equals(err)) {
+                return null;
+            }
             if (err != null) {
                 warn(err);
                 continue;
@@ -7745,6 +7821,59 @@ if (!p.matches("[0-9]{11}")) {
         return times.toArray(new String[0]);
     }
 
+    // Returns faculty members who are free for the selected day/time.
+    // Weekly workload is deliberately checked again on Save so the workload
+    // warning/reassignment popup remains available when an admin selects them.
+    String[] availableProfessorNamesForSlot(
+    String day, String startText, String endText, String[] oldRow) {
+
+        double start = toHours(startText);
+        double end = toHours(endText);
+        List<String[]> orderedFaculty = new ArrayList<>(faculty);
+        orderedFaculty.sort(Comparator.comparingInt(this::facultyAssignmentPriority));
+
+        if (day == null || day.trim().isEmpty() || start < 0 || end <= start) {
+            String[] all = new String[orderedFaculty.size()];
+            for (int i = 0; i < orderedFaculty.size(); i++) all[i] = orderedFaculty.get(i)[0];
+            return all;
+        }
+
+        List<String[]> latestSchedules = loadSchedules();
+        String oldId = oldRow != null && oldRow.length > 9 ? oldRow[9] : null;
+        List<String> available = new ArrayList<>();
+
+        for (String[] f : orderedFaculty) {
+            if (f == null || f.length == 0 || f[0] == null) continue;
+            boolean conflict = false;
+
+            for (String[] existing : latestSchedules) {
+                if (existing == null || existing.length <= 8) continue;
+                if (oldId != null && existing.length > 9 && oldId.equals(existing[9])) continue;
+                if (!sameScheduleDay(existing[3], day)) continue;
+                if (!existing[8].equalsIgnoreCase(f[0])) continue;
+
+                double existingStart = toHours(existing[4]);
+                double existingEnd = toHours(existing[5]);
+                if (start < existingEnd && existingStart < end) {
+                    conflict = true;
+                    break;
+                }
+            }
+
+            if (!conflict) available.add(f[0]);
+        }
+
+        // If everyone is busy, keep the full list visible. Save-time validation
+        // will explain the conflict and prevent an invalid assignment.
+        if (available.isEmpty()) {
+            for (String[] f : orderedFaculty) {
+                if (f != null && f.length > 0 && f[0] != null) available.add(f[0]);
+            }
+        }
+
+        return available.toArray(new String[0]);
+    }
+
     JComponent scheduleMgmtPage() {
         schedule.clear();
         schedule.addAll(loadSchedules());
@@ -7803,8 +7932,8 @@ if (!p.matches("[0-9]{11}")) {
 
 
         BiFunction<String[], String[], String> val = (n, old) -> {
-            // Availability may have been checked before another admin changed the timetable.
-            // Always validate against the latest database rows before allowing an assignment.
+            // Refresh from MySQL immediately before validating. This catches changes
+            // made by another admin after the Add/Edit dialog was opened.
             schedule.clear();
             schedule.addAll(loadSchedules());
 
@@ -7823,37 +7952,25 @@ if (!p.matches("[0-9]{11}")) {
                 return "Please assign a room for face-to-face classes.";
             }
 
+            // First check hard conflicts. These cannot be fixed by changing professor.
             for (String[] c : schedule) {
-                if (old != null
-                && c.length > 9
-                && old.length > 9
-                && c[9].equals(old[9])) {
+                if (c == null || c.length < 9) continue;
+
+                if (old != null && old.length > 9 && c.length > 9
+                && Objects.equals(c[9], old[9])) {
                     continue;
                 }
 
-                if (!sameScheduleDay(c[3], n[3])) {
-                    continue;
-                }
+                if (!sameScheduleDay(c[3], n[3])) continue;
 
                 double cs = toHours(c[4]);
                 double ce = toHours(c[5]);
-
                 boolean overlap = s < ce && cs < e;
+                if (!overlap) continue;
 
-                if (!overlap) {
-                    continue;
-                }
-
-                if (c[0].equals(n[0])) {
+                if (c[0].equalsIgnoreCase(n[0])) {
                     return "Conflict: block " + n[0]
                     + " already has " + c[2] + " at that time.\\n"
-                    + suggestAlternativeSchedule(n, old);
-                }
-
-                if (c[8].equals(n[8])) {
-                    return "Conflict: " + n[8]
-                    + " already teaches " + c[2]
-                    + " (" + c[0] + ") at that time.\\n"
                     + suggestAlternativeSchedule(n, old);
                 }
 
@@ -7864,6 +7981,56 @@ if (!p.matches("[0-9]{11}")) {
                     + " is already used by " + c[2]
                     + " (" + c[0] + ").\\n"
                     + suggestAlternativeSchedule(n, old);
+                }
+            }
+
+            // Professor overlap is handled separately because another eligible
+            // faculty member may take the same class slot.
+            String selectedProfessor = n[8];
+            if (professorHasTimeConflict(selectedProfessor, n, old)) {
+                double classHours = e - s;
+                String[] replacement = findNextEligibleFaculty(
+                    selectedProfessor, n, old, classHours
+                );
+
+                if (replacement == null) {
+                    return "Conflict: Prof. " + selectedProfessor
+                    + " already has a class during this time, and no other faculty "
+                    + "member is both available and within their weekly workload limit.\\n"
+                    + suggestAlternativeSchedule(n, old);
+                }
+
+                double projected = projectedFacultyHours(replacement, classHours, old);
+                double limit = facultyWeeklyLimit(replacement);
+                String employmentType = replacement.length > 9
+                    ? replacement[9] : "Faculty";
+
+                int choice = JOptionPane.showConfirmDialog(
+                    this,
+                    "Professor schedule conflict detected.\\n\\n"
+                    + "Prof. " + selectedProfessor
+                    + " already has another class during this time.\\n\\n"
+                    + "Suggested reassignment (following faculty assignment priority):\\n"
+                    + replacement[0] + " (" + employmentType + ")\\n"
+                    + "Projected weekly workload: " + workloadHours(projected)
+                    + " / " + workloadHours(limit) + " hours.\\n\\n"
+                    + "Reassign this class to " + replacement[0] + "?",
+                    "Professor Schedule Conflict",
+                    JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE
+                );
+
+                if (choice != JOptionPane.YES_OPTION) {
+                    return "__CANCEL_DIALOG__";
+                }
+
+                // The pending row is changed only after explicit admin approval.
+                n[8] = replacement[0];
+
+                // Defensive final check against the freshly loaded schedule.
+                if (professorHasTimeConflict(n[8], n, old)) {
+                    return "Conflict: the suggested professor is no longer available "
+                    + "at this time. Please choose another professor.";
                 }
             }
 
@@ -8639,3 +8806,4 @@ if (!p.matches("[0-9]{11}")) {
         });
     }
 }
+
